@@ -7,7 +7,7 @@ import { adminHead } from './common.js';
 
 export async function adminDashboard() {
   setTitle('Admin');
-  const overview = await api('/admin/overview');
+  const [overview, badges] = await Promise.all([api('/admin/overview'), api('/me/badges')]);
   const { counts, sources, lastAutoRefresh } = overview;
 
   const section = (href, iconName, title, text) =>
@@ -60,6 +60,11 @@ export async function adminDashboard() {
       section('/admin/items', 'edit', 'Edit items', 'Find any title to fix details, cast, crew and episodes.'),
       section('/admin/new-item', 'plus', 'Add manually', "For titles the online sources don't have."),
       section('/admin/new-person', 'user', 'Add a person', 'Add someone to credit in a cast or crew.'),
+      section('/admin/shelves', 'grid', 'Pages & shelves', 'Choose which rows appear on Home, Movies, TV Shows and Games — and their order. Manage tags.'),
+      section('/admin/franchises', 'layers', 'Franchises', 'Group titles into franchises (like the MCU inside Marvel) in watch order.'),
+      section('/admin/users', 'users', 'Users', 'See every member, add or remove accounts and choose who is an admin.'),
+      section('/admin/support', 'mail', badges.adminInbox ? `Messages · ${badges.adminInbox} new` : 'Messages', 'Problems and questions sent by members. Reply as the DigShelf team.'),
+      section('/admin/history', 'history', 'Import history', 'Who imported, bulk-imported or refreshed what, and when.'),
     ),
     h(
       'section',

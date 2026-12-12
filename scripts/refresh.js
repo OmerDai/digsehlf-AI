@@ -6,6 +6,6 @@ import { migrate } from '../server/migrate.js';
 import { refreshStaleItems } from '../server/services/auto-refresh.js';
 
 await migrate();
-const summary = await refreshStaleItems();
+const summary = await refreshStaleItems({ record: true });
 console.log(summary);
 await pool.end();

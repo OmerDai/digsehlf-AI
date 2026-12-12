@@ -6,7 +6,7 @@
 //   { item: {...}, cast: [{ person, character }], crew: [{ person, role }], episodes: [...] }
 import { config } from '../../config.js';
 import { HttpError } from '../../lib/errors.js';
-import { countryFromPlace, fetchJson, mapLimit } from './http.js';
+import { fetchJson, mapLimit } from './http.js';
 
 const API = 'https://api.themoviedb.org/3';
 const IMAGES = 'https://image.tmdb.org/t/p';
@@ -122,11 +122,16 @@ export async function fetchShow(id) {
 }
 
 /** Birthday and country for a person (one extra request per person). */
+/** Bio, dates and birthplace for a person (one extra request per person). */
 export async function fetchPersonDetails(sourceId) {
-  const p = await tmdb(`/person/${encodeURIComponent(sourceId)}`);
+  const p = await tmdb(`/person/${encodeURIComponent(sourceId)}`, { append_to_response: 'external_ids' });
   return {
     birthday: p.birthday || null,
-    country: countryFromPlace(p.place_of_birth),
+    deathday: p.deathday || null,
+    placeOfBirth: p.place_of_birth || null, // where they were born — not their nationality
+    biography: p.biography || null,
+    knownFor: p.known_for_department || null,
+    wikidataId: p.external_ids?.wikidata_id || null,
     photoUrl: image(p.profile_path, 'w185'),
   };
 }

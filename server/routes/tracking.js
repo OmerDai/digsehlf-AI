@@ -7,6 +7,9 @@ import { boolean, idParam, integer, oneOf } from '../lib/validate.js';
 import { one } from '../db.js';
 import { listCards } from '../services/catalog.js';
 import * as tracking from '../services/tracking.js';
+import * as social from '../services/social.js';
+import * as support from '../services/support.js';
+import { reviewBody } from './social.js';
 
 export const trackingRoutes = Router();
 trackingRoutes.use(requireUser);
@@ -27,6 +30,15 @@ trackingRoutes.put('/items/:id/rating', async (req, res) => {
 
 trackingRoutes.delete('/items/:id/rating', async (req, res) => {
   res.json(await tracking.setRating(req.user.id, idParam(req.params.id), null));
+});
+
+trackingRoutes.put('/items/:id/favorite', async (req, res) => {
+  res.json(await tracking.setFavorite(req.user.id, idParam(req.params.id), boolean(req.body.favorite, 'Favorite')));
+});
+
+trackingRoutes.put('/episodes/:id/rating', async (req, res) => {
+  const rating = integer(req.body.rating, 'Episode rating', { min: 1, max: 10 });
+  res.json(await tracking.setEpisodeRating(req.user.id, idParam(req.params.id, 'Episode'), rating));
 });
 
 trackingRoutes.put('/items/:id/watchlist', async (req, res) => {
@@ -92,4 +104,46 @@ trackingRoutes.get('/profile', async (req, res) => {
     likes: stats.likes,
     minutesWatched: Number(stats.minutes_watched),
   });
+});
+
+// ── Reviews ─────────────────────────────────────────────────────────────
+trackingRoutes.put('/items/:id/review', async (req, res) => {
+  res.json({ reviews: await social.saveReview(req.user.id, idParam(req.params.id), reviewBody(req.body.body)) });
+});
+
+trackingRoutes.delete('/items/:id/review', async (req, res) => {
+  res.json({ reviews: await social.deleteReview(req.user.id, idParam(req.params.id)) });
+});
+
+// ── Feed ────────────────────────────────────────────────────────────────
+trackingRoutes.get('/feed', async (req, res) => {
+  const before = req.query.before ? idParam(req.query.before, 'Cursor') : null;
+  const limit = Math.min(Math.max(Number(req.query.limit) || 20, 1), 50);
+  res.json(await social.getFeed(req.user.id, { before, limit }));
+});
+
+trackingRoutes.get('/suggestions', async (req, res) => {
+  res.json({ users: await social.suggestedUsers(req.user.id) });
+});
+
+// ── Support messages to the team ────────────────────────────────────────
+trackingRoutes.get('/badges', async (req, res) => {
+  res.json(await support.unreadCounts(req.user));
+});
+
+trackingRoutes.get('/support', async (req, res) => {
+  res.json({ threads: await support.listThreads({ userId: req.user.id }) });
+});
+
+trackingRoutes.post('/support', async (req, res) => {
+  const threadId = await support.createThread(req.user, req.body);
+  res.status(201).json(await support.getThread(threadId, { ...req.user, role: 'user' }));
+});
+
+trackingRoutes.get('/support/:id', async (req, res) => {
+  res.json(await support.getThread(idParam(req.params.id, 'Conversation'), { ...req.user, role: 'user' }));
+});
+
+trackingRoutes.post('/support/:id/messages', async (req, res) => {
+  res.json(await support.addMessage(idParam(req.params.id, 'Conversation'), { ...req.user, role: 'user' }, req.body.body));
 });

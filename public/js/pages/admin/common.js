@@ -41,3 +41,5 @@ export function imagePreview(input, { round = false, label = 'Preview' } = {}) {
   draw();
   return { el: box, draw };
 }
+
+export const adminBack = () => h('a', { class: 'crumb', href: '/admin' }, '← Admin');

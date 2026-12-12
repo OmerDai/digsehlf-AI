@@ -294,6 +294,55 @@ export async function adminEditor({ params }) {
     );
   }
 
+  // ── Tags & franchises ──
+  const tagsEl = h('section', { class: 'glass editor-section' });
+  let tags = (detail.tags ?? []).map((t) => t.name);
+  function drawTags() {
+    const input = h('input', { class: 'input', placeholder: 'Type a tag and press Enter (e.g. Oscar winners, Cozy)', maxlength: '40', list: 'tag-suggestions' });
+    const message = h('div', { 'aria-live': 'polite' });
+    const save = async (next) => {
+      try {
+        const r = await api(`/admin/items/${item().id}/tags`, { method: 'PUT', body: { tags: next } });
+        tags = r.tags.map((t) => t.name);
+        drawTags();
+        tagsEl.querySelector('input')?.focus();
+        toast('Tags saved');
+      } catch (error) {
+        inlineMessage(message, error.message);
+      }
+    };
+    input.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter') return;
+      e.preventDefault();
+      const name = input.value.trim();
+      if (name && !tags.some((t) => t.toLowerCase() === name.toLowerCase())) save([...tags, name]);
+    });
+    replace(
+      tagsEl,
+      h('div', { class: 'section-head' }, h('h2', {}, 'Tags & franchises')),
+      h('p', { class: 'muted' }, 'Tags let you build shelves (Admin → Pages & shelves). Titles from bulk lists are tagged automatically, e.g. “Popular”. “New” and “Soon” come from the release date by themselves.'),
+      h(
+        'div',
+        { class: 'tag-editor' },
+        tags.map((t) => h('span', { class: 'chip chip--tag' }, t, h('button', { type: 'button', class: 'chip-x', 'aria-label': `Remove tag ${t}`, onclick: () => save(tags.filter((x) => x !== t)) }, icon('x')))),
+        input,
+      ),
+      h('datalist', { id: 'tag-suggestions' }, allTags.map((t) => h('option', { value: t.name }))),
+      message,
+      h(
+        'p',
+        { class: 'editor-franchises' },
+        detail.franchises?.length
+          ? ['In franchises: ', detail.franchises.map((f, i) => [i ? ', ' : '', h('a', { href: `/admin/franchises/${f.id}` }, f.name)])]
+          : h('span', { class: 'muted' }, 'Not in any franchise. '),
+        ' ',
+        h('a', { href: '/admin/franchises' }, 'Manage franchises →'),
+      ),
+    );
+  }
+  const allTags = (await api('/admin/tags').catch(() => ({ tags: [] }))).tags;
+  drawTags();
+
   apply(detail);
 
   return h(
@@ -301,6 +350,7 @@ export async function adminEditor({ params }) {
     { class: 'admin-page editor' },
     adminHead(item().title, `${TYPE_LABEL[item().type]}${item().releaseDate ? ` · ${formatDate(item().releaseDate)}` : ''}`, { href: '/admin/items', label: 'Edit items' }),
     detailsEl,
+    tagsEl,
     h('div', { class: 'editor-columns' }, castEl, crewEl),
     episodesEl,
   );

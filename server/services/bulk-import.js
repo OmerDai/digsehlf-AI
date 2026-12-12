@@ -5,7 +5,9 @@
 // server restarts mid-job, just start it again — titles already added are skipped.
 import { many } from '../db.js';
 import { HttpError, badRequest } from '../lib/errors.js';
+import { logImport } from './import-log.js';
 import { importItem, sourceFor, sourceStatus } from './importer.js';
+import { tagBySource } from './shelves.js';
 import { mapLimit } from './sources/http.js';
 import * as igdb from './sources/igdb.js';
 import * as tmdb from './sources/tmdb.js';
@@ -22,6 +24,9 @@ export function availableLists() {
   return { movie: pick(tmdb.LISTS.movie), show: pick(tmdb.LISTS.show), game: pick(igdb.LISTS) };
 }
 
+// Titles from these lists get a tag, so shelves can show e.g. "Popular" titles.
+const LIST_TAGS = { popular: 'Popular', top_rated: 'Top rated', trending: 'Trending', now_playing: 'In cinemas', on_the_air: 'On the air' };
+
 function listLabel(type, list) {
   return (type === 'game' ? igdb.LISTS[list] : tmdb.LISTS[type][list])?.label;
 }
@@ -30,7 +35,7 @@ function listLabel(type, list) {
 export function getJob() {
   if (!job) return null;
   const { cancelRequested, ...visible } = job;
-  return { ...visible, errors: job.errors.slice(-10) };
+  return { ...visible, errors: job.errors.slice(-100) };
 }
 
 export function cancelJob() {
@@ -38,7 +43,7 @@ export function cancelJob() {
   return getJob();
 }
 
-export function startJob({ type, list, count }) {
+export function startJob({ type, list, count, adminId = null }) {
   if (job?.status === 'running') throw new HttpError(409, 'A bulk import is already running.', 'CONFLICT');
   if (!listLabel(type, list)) throw badRequest('Unknown list.');
   if (!sourceStatus()[sourceFor(type)]) {
@@ -63,11 +68,31 @@ export function startJob({ type, list, count }) {
     finishedAt: null,
     cancelRequested: false,
   };
-  run(job).catch((error) => {
-    job.status = 'failed';
-    job.phase = error.message;
-    job.finishedAt = new Date().toISOString();
-  });
+  const current = job;
+  run(current)
+    .catch((error) => {
+      current.status = 'failed';
+      current.phase = error.message;
+      current.finishedAt = new Date().toISOString();
+    })
+    .finally(() =>
+      logImport({
+        adminId,
+        action: 'bulk',
+        itemType: type,
+        title: `${current.listLabel} (${type === 'game' ? 'games' : type === 'show' ? 'TV shows' : 'movies'})`,
+        details: {
+          list,
+          listLabel: current.listLabel,
+          requested: current.requested,
+          found: current.total,
+          imported: current.imported,
+          skipped: current.skipped,
+          failed: current.failed,
+          status: current.status,
+        },
+      }),
+    );
   return getJob();
 }
 
@@ -108,6 +133,10 @@ async function run(current) {
   );
 
   current.current = null;
+  if (LIST_TAGS[list]) {
+    current.phase = 'Tagging…';
+    await tagBySource(LIST_TAGS[list], sourceFor(type), type, entries.map((e) => e.sourceId));
+  }
   current.status = current.cancelRequested ? 'cancelled' : 'done';
   current.phase = current.cancelRequested ? 'Stopped' : 'Finished';
   current.finishedAt = new Date().toISOString();

@@ -1,9 +1,8 @@
-// /watchlist — private to the logged-in user.
+// The watchlist — private to the logged-in user (a tab on their profile).
 import { api } from '../api.js';
 import { posterCard, showBadge } from '../components/card.js';
 import { h, icon, replace } from '../dom.js';
 import { episodeCode, formatRuntime, plural } from '../format.js';
-import { setTitle } from '../router.js';
 import { busy, posterImage, toast } from '../ui.js';
 
 const FILTERS = { all: 'All', movie: 'Movies', show: 'TV Shows', game: 'Games' };
@@ -21,8 +20,8 @@ function timeLeft(item) {
   return item.runtimeMinutes ?? null;
 }
 
-export async function watchlistPage() {
-  setTitle('Watchlist');
+// Shown as the "Watchlist" tab of your own profile.
+export async function watchlistView() {
   let data = await api('/me/watchlist');
   const view = { filter: 'all', search: '', sort: 'added' };
 
@@ -202,7 +201,7 @@ export async function watchlistPage() {
   return h(
     'div',
     { class: 'watchlist-page' },
-    h('div', { class: 'page-head' }, h('div', {}, h('h1', {}, 'Your watchlist'), countEl)),
+    countEl,
     statsEl,
     upNextEl,
     h('div', { class: 'toolbar glass' }, filterPills, h('div', { class: 'toolbar-right' }, h('label', { class: 'search-field' }, icon('search'), search), sort)),

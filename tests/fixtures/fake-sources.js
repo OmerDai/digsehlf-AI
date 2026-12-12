@@ -56,7 +56,8 @@ const season = (n, count) => ({
 });
 
 const people = {
-  501: { birthday: '1984-06-02', place_of_birth: 'Porto, Portugal', profile_path: '/mara.jpg' },
+  // Born in Portugal but (per Wikidata) a citizen of Brazil — birthplace is not nationality.
+  501: { birthday: '1984-06-02', place_of_birth: 'Porto, Portugal', profile_path: '/mara.jpg', biography: 'Mara Quill is an actor.', known_for_department: 'Acting', external_ids: { wikidata_id: 'Q501' } },
   502: { birthday: null, place_of_birth: null, profile_path: null },
   601: { birthday: '1975-01-20', place_of_birth: 'Gothenburg, Sweden', profile_path: '/sefa.jpg' },
   602: { birthday: '1990-11-11', place_of_birth: 'Lagos, Nigeria', profile_path: null },
@@ -113,6 +114,19 @@ export function installFakeSources() {
       const person = p.match(/^\/person\/(\d+)$/);
       if (person && people[person[1]]) return json(people[person[1]]);
       return json({ status_message: 'not found' }, 404);
+    }
+    if (url.host === 'www.wikidata.org') {
+      const ids = url.searchParams.get('ids');
+      if (url.searchParams.get('props') === 'labels') return json({ entities: { Q155: { labels: { en: { value: 'Brazil' } } } } });
+      const claim = (id, rank = 'normal') => ({ rank, mainsnak: { datavalue: { value: { id } } } });
+      if (ids === 'Q501') {
+        return json({ entities: { Q501: { claims: {
+          P27: [claim('Q155'), claim('Q999', 'deprecated')],
+          P166: [claim('QA1'), claim('QA2'), claim('QA3')],
+          P1411: [claim('QN1'), claim('QN2'), claim('QN3'), claim('QN4'), claim('QN5')],
+        } } } });
+      }
+      return json({ entities: {} });
     }
     if (url.host === 'id.twitch.tv') return json({ access_token: 'fake-token', expires_in: 3600 });
     if (url.host === 'api.igdb.com') {

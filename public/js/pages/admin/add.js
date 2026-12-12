@@ -80,7 +80,7 @@ export async function adminNewPerson() {
       'div',
       { class: 'form-fields' },
       field('Name', h('input', { class: 'input', name: 'name', required: true, maxlength: '200' })),
-      h('div', { class: 'field-row' }, field('Birthday', h('input', { class: 'input', name: 'birthday', type: 'date' })), field('Country', h('input', { class: 'input', name: 'country', maxlength: '100' }))),
+      h('div', { class: 'field-row' }, field('Birthday', h('input', { class: 'input', name: 'birthday', type: 'date' })), field('Nationality', h('input', { class: 'input', name: 'country', maxlength: '100', placeholder: 'e.g. American' }))),
       field('Photo URL', photo),
       message,
       h('div', { class: 'form-actions' }, h('a', { class: 'btn btn--ghost', href: '/admin' }, 'Cancel'), submit),

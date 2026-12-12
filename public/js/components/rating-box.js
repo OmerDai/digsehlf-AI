@@ -5,7 +5,7 @@
 //  • A big rolling number shows the score; the matching emoji glows
 //  • Greyed out with a hint when you can't rate yet
 import { h, icon, replace } from '../dom.js';
-import { RATING_LEVELS, ratingLevel, startVerb } from '../format.js';
+import { RATING_LEVELS, formatDate, ratingLevel, startVerb } from '../format.js';
 import { loginUrl } from '../router.js';
 import { openModal } from '../ui.js';
 import { odometer } from './odometer.js';
@@ -35,7 +35,7 @@ export function showRatingHelp() {
  * @param onSave   async (score) => fresh tracking from the server
  * @param onClear  async () => fresh tracking from the server
  */
-export function ratingBox({ type, onSave, onClear }) {
+export function ratingBox({ type, releaseDate, onSave, onClear }) {
   const odo = odometer();
   const label = h('div', { class: 'rating-label' });
   const hint = h('div', { class: 'rating-hint' });
@@ -123,7 +123,9 @@ export function ratingBox({ type, onSave, onClear }) {
   let helpChecked = false;
   /** Called by the item page with fresh data from the server. */
   function update({ me, community: stats, loggedIn }) {
-    enabled = Boolean(loggedIn && me?.started);
+    const released = stats?.released !== false;
+    enabled = Boolean(loggedIn && me?.started && released);
+    el.classList.toggle('is-unreleased', !released);
     saved = me?.rating ?? null;
     preview(saved, { animate: !first });
 
@@ -132,7 +134,8 @@ export function ratingBox({ type, onSave, onClear }) {
     emojiButtons.forEach((b) => (b.disabled = !enabled));
     clearBtn.hidden = !enabled || saved === null;
 
-    if (!loggedIn) replace(hint, h('a', { href: loginUrl() }, 'Sign in to rate'));
+    if (!released) replace(hint, `Not out yet — rating opens ${releaseDate ? `on ${formatDate(releaseDate)}` : 'on release day'}`);
+    else if (!loggedIn) replace(hint, h('a', { href: loginUrl() }, 'Sign in to rate'));
     else if (!enabled) replace(hint, `Start ${startVerb(type)} to rate`);
     else replace(hint);
     hint.hidden = enabled;
@@ -140,7 +143,9 @@ export function ratingBox({ type, onSave, onClear }) {
     const avgLevel = ratingLevel(stats?.average);
     replace(
       community,
-      stats?.count
+      !released
+        ? 'Ratings open when it comes out'
+        : stats?.count
         ? [h('span', { 'aria-hidden': 'true' }, avgLevel?.emoji, ' '), h('b', {}, stats.average), ` average · ${stats.count} ${stats.count === 1 ? 'rating' : 'ratings'}`]
         : 'No ratings yet',
     );

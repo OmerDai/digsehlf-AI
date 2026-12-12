@@ -9,6 +9,11 @@ import { getItemDetail, listCards } from '../services/catalog.js';
 import { lastAutoRefresh, refreshStaleItems } from '../services/auto-refresh.js';
 import { MAX_COUNT, availableLists, cancelJob, getJob, startJob } from '../services/bulk-import.js';
 import { importItem, refreshItem, searchSource, sourceFor, sourceStatus } from '../services/importer.js';
+import { hashPassword } from '../auth.js';
+import { logImport, listImportLog } from '../services/import-log.js';
+import * as franchises from '../services/franchises.js';
+import * as shelves from '../services/shelves.js';
+import * as support from '../services/support.js';
 
 export const adminRoutes = Router();
 adminRoutes.use(requireAdmin);
@@ -25,7 +30,11 @@ adminRoutes.get('/overview', async (req, res) => {
 });
 
 adminRoutes.post('/auto-refresh', async (req, res) => {
-  res.json(await refreshStaleItems());
+  const summary = await refreshStaleItems();
+  if (!summary.skipped) {
+    await logImport({ adminId: req.user.id, action: 'auto_refresh', details: { ...summary, manual: true } });
+  }
+  res.json(summary);
 });
 
 // ── Import from TMDB / IGDB ─────────────────────────────────────────────
@@ -39,7 +48,10 @@ adminRoutes.post('/import', async (req, res) => {
   const type = oneOf(req.body.type, 'Type', ITEM_TYPES);
   const sourceId = text(String(req.body.sourceId ?? ''), 'Source id', { required: true, max: 40 });
   if (!/^\d+$/.test(sourceId)) throw badRequest('Source id must be a number.');
-  res.status(201).json(await importItem(type, sourceId));
+  const result = await importItem(type, sourceId);
+  const { title } = await one('SELECT title FROM items WHERE id = $1', [result.itemId]);
+  await logImport({ adminId: req.user.id, action: 'import', itemId: result.itemId, itemType: type, title, details: { source: sourceFor(type), sourceId } });
+  res.status(201).json(result);
 });
 
 // ── Bulk import (a whole list at once, in the background) ───────────────
@@ -51,7 +63,7 @@ adminRoutes.post('/bulk-import', (req, res) => {
   const type = oneOf(req.body.type, 'Type', ITEM_TYPES);
   const list = text(req.body.list, 'List', { required: true, max: 40 });
   const count = integer(req.body.count, 'How many', { required: true, min: 1, max: MAX_COUNT });
-  res.status(202).json({ job: startJob({ type, list, count }) });
+  res.status(202).json({ job: startJob({ type, list, count, adminId: req.user.id }) });
 });
 
 adminRoutes.post('/bulk-import/cancel', (req, res) => {
@@ -96,6 +108,7 @@ adminRoutes.post('/items', async (req, res) => {
      VALUES ($1, $2, $3, $4, $5, $6, $7, 'manual') RETURNING id`,
     [type, f.title, f.release_date, f.runtime_minutes, f.description, f.poster_url, type === 'game' ? f.studio : null],
   );
+  await logImport({ adminId: req.user.id, action: 'manual', itemId: item.id, itemType: type, title: f.title });
   res.status(201).json({ itemId: item.id });
 });
 
@@ -112,6 +125,15 @@ adminRoutes.patch('/items/:id', async (req, res) => {
 
 adminRoutes.post('/items/:id/refresh', async (req, res) => {
   const result = await refreshItem(idParam(req.params.id));
+  const item = await one('SELECT type, title FROM items WHERE id = $1', [result.itemId]);
+  await logImport({
+    adminId: req.user.id,
+    action: 'refresh',
+    itemId: result.itemId,
+    itemType: item.type,
+    title: item.title,
+    details: { episodesAdded: result.episodesAdded, castCount: result.castCount, crewCount: result.crewCount },
+  });
   res.json({ ...result, detail: await getItemDetail(result.itemId) });
 });
 
@@ -216,4 +238,156 @@ adminRoutes.post('/people', async (req, res) => {
     [name, photoUrl, birthday, country],
   );
   res.status(201).json({ personId: person.id });
+});
+
+adminRoutes.patch('/people/:id', async (req, res) => {
+  const id = idParam(req.params.id, 'Person');
+  const biography = text(req.body.biography, 'Biography', { max: 10000 });
+  const country = text(req.body.nationality, 'Nationality', { max: 200 });
+  const updated = await run('UPDATE people SET biography = $2, country = $3 WHERE id = $1', [id, biography, country]);
+  if (!updated) throw notFound('Person not found.');
+  res.json({ ok: true });
+});
+
+// ── Import history ──────────────────────────────────────────────────────
+adminRoutes.get('/import-log', async (req, res) => {
+  const action = ['import', 'bulk', 'refresh', 'auto_refresh', 'manual'].includes(req.query.action) ? req.query.action : null;
+  res.json(await listImportLog({ action, limit: req.query.limit, offset: req.query.offset }));
+});
+
+// ── Shelves & tags ──────────────────────────────────────────────────────
+adminRoutes.get('/shelves', async (req, res) => {
+  res.json(await shelves.adminShelves());
+});
+
+adminRoutes.put('/shelves/:page', async (req, res) => {
+  res.json({ shelves: await shelves.saveShelves(req.params.page, req.body.shelves) });
+});
+
+adminRoutes.get('/tags', async (req, res) => {
+  res.json({ tags: await shelves.listTags() });
+});
+
+adminRoutes.patch('/tags/:id', async (req, res) => {
+  await shelves.renameTag(idParam(req.params.id, 'Tag'), req.body.name);
+  res.json({ tags: await shelves.listTags() });
+});
+
+adminRoutes.delete('/tags/:id', async (req, res) => {
+  await shelves.deleteTag(idParam(req.params.id, 'Tag'));
+  res.json({ tags: await shelves.listTags() });
+});
+
+adminRoutes.put('/items/:id/tags', async (req, res) => {
+  res.json({ tags: await shelves.setItemTags(idParam(req.params.id), req.body.tags) });
+});
+
+// ── Franchises ──────────────────────────────────────────────────────────
+adminRoutes.post('/franchises', async (req, res) => {
+  const id = await franchises.createFranchise(req.body);
+  res.status(201).json({ franchiseId: id });
+});
+
+adminRoutes.patch('/franchises/:id', async (req, res) => {
+  const id = idParam(req.params.id, 'Franchise');
+  await franchises.updateFranchise(id, req.body);
+  res.json(await franchises.getFranchise(id, null));
+});
+
+adminRoutes.delete('/franchises/:id', async (req, res) => {
+  await franchises.deleteFranchise(idParam(req.params.id, 'Franchise'));
+  res.json({ ok: true });
+});
+
+adminRoutes.put('/franchises/:id/items', async (req, res) => {
+  const id = idParam(req.params.id, 'Franchise');
+  await franchises.setFranchiseItems(id, req.body.itemIds);
+  res.json(await franchises.getFranchise(id, null));
+});
+
+// ── Users ───────────────────────────────────────────────────────────────
+adminRoutes.get('/users', async (req, res) => {
+  const q = (text(req.query.q, 'Search', { max: 200 }) ?? '').replace(/[\\%_]/g, (c) => `\\${c}`);
+  const users = await many(
+    `SELECT u.id, u.username, u.email, u.role, u.created_at,
+            (SELECT max(created_at) FROM sessions s WHERE s.user_id = u.id) AS last_login,
+            (SELECT count(*)::int FROM user_items ui WHERE ui.user_id = u.id AND (ui.status <> 'not_started' OR ui.liked OR ui.rating IS NOT NULL)) AS tracked,
+            (SELECT count(*)::int FROM user_episodes ue WHERE ue.user_id = u.id) AS episodes,
+            (SELECT count(*)::int FROM reviews r WHERE r.user_id = u.id) AS reviews
+       FROM users u
+      WHERE $1 = '' OR u.username ILIKE '%' || $1 || '%' OR u.email ILIKE '%' || $1 || '%'
+      ORDER BY u.created_at DESC LIMIT 200`,
+    [q],
+  );
+  const { total } = await one('SELECT count(*)::int AS total FROM users');
+  res.json({
+    total,
+    users: users.map((u) => ({
+      id: u.id,
+      username: u.username,
+      email: u.email,
+      role: u.role,
+      joined: u.created_at,
+      lastLogin: u.last_login,
+      tracked: u.tracked,
+      episodes: u.episodes,
+      reviews: u.reviews,
+      isMe: u.id === req.user.id,
+    })),
+  });
+});
+
+adminRoutes.post('/users', async (req, res) => {
+  const username = text(req.body.username, 'Username', { required: true, max: 24 });
+  const email = text(req.body.email, 'Email', { required: true, max: 200 });
+  const role = oneOf(req.body.role ?? 'user', 'Role', ['user', 'admin']);
+  const password = req.body.password;
+  if (!/^[A-Za-z0-9_]{3,24}$/.test(username)) throw badRequest('Usernames are 3–24 characters: letters, numbers and underscores.');
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw badRequest('Please enter a valid email address.');
+  if (typeof password !== 'string' || password.length < 8 || password.length > 200) throw badRequest('Passwords need 8–200 characters.');
+  const taken = await one('SELECT lower(username) = lower($1) AS name_taken FROM users WHERE lower(username) = lower($1) OR lower(email) = lower($2) LIMIT 1', [username, email]);
+  if (taken) throw conflict(taken.name_taken ? 'That username is taken.' : 'An account with that email already exists.');
+  const user = await one('INSERT INTO users (username, email, password_hash, role) VALUES ($1, $2, $3, $4) RETURNING id', [
+    username,
+    email,
+    await hashPassword(password),
+    role,
+  ]);
+  res.status(201).json({ userId: user.id });
+});
+
+adminRoutes.patch('/users/:id', async (req, res) => {
+  const id = idParam(req.params.id, 'User');
+  const role = oneOf(req.body.role, 'Role', ['user', 'admin']);
+  if (id === req.user.id && role !== 'admin') throw badRequest("You can't remove your own admin role.");
+  if (!(await run('UPDATE users SET role = $2 WHERE id = $1', [id, role]))) throw notFound('User not found.');
+  // Their open sessions keep working; the new role applies on their next request.
+  res.json({ ok: true });
+});
+
+adminRoutes.delete('/users/:id', async (req, res) => {
+  const id = idParam(req.params.id, 'User');
+  if (id === req.user.id) throw badRequest("You can't delete your own account here.");
+  if (!(await run('DELETE FROM users WHERE id = $1', [id]))) throw notFound('That user was already removed.');
+  res.json({ ok: true });
+});
+
+// ── Support inbox ───────────────────────────────────────────────────────
+adminRoutes.get('/support', async (req, res) => {
+  const status = ['open', 'closed'].includes(req.query.status) ? req.query.status : null;
+  res.json({ threads: await support.listThreads({ status }) });
+});
+
+adminRoutes.get('/support/:id', async (req, res) => {
+  res.json(await support.getThread(idParam(req.params.id, 'Conversation'), req.user));
+});
+
+adminRoutes.post('/support/:id/messages', async (req, res) => {
+  res.json(await support.addMessage(idParam(req.params.id, 'Conversation'), req.user, req.body.body));
+});
+
+adminRoutes.patch('/support/:id', async (req, res) => {
+  const id = idParam(req.params.id, 'Conversation');
+  await support.setThreadStatus(id, req.body.status);
+  res.json(await support.getThread(id, req.user));
 });

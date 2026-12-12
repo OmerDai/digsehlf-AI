@@ -20,6 +20,7 @@ const { waitForJob } = await import('../server/services/bulk-import.js');
 
 let server;
 let base;
+const pick = (c) => ({ average: c.average, count: c.count });
 
 /** A tiny client that keeps its own session cookie, like a browser would. */
 function client() {
@@ -127,12 +128,21 @@ describe('import', () => {
     assert.match(data.item.posterUrl, /^https:\/\/image\.tmdb\.org\//);
     assert.deepEqual(data.cast.map((c) => c.character), ['Captain Ines Varo', 'Halden']);
     assert.deepEqual(data.crew.map((c) => c.role).sort(), ['Composer', 'Director', 'Writer']);
-    assert.deepEqual(data.community, { average: null, count: 0 });
+    assert.deepEqual(pick(data.community), { average: null, count: 0 });
     assert.equal(data.me, null);
 
     const mara = data.cast[0];
     const person = await guest('GET', `/people/${mara.personId}`);
-    assert.equal(person.data.person.country, 'Portugal');
+    assert.equal(person.data.person.placeOfBirth, 'Porto, Portugal');
+    assert.equal(person.data.person.biography, 'Mara Quill is an actor.');
+    // Nationality and awards arrive from Wikidata in the background after the first visit.
+    assert.equal(person.data.updating, true);
+    await new Promise((r) => setTimeout(r, 150));
+    const again = await guest('GET', `/people/${mara.personId}`);
+    assert.equal(again.data.updating, false);
+    assert.equal(again.data.person.nationality, 'Brazil');
+    assert.equal(again.data.person.awardsWon, 3);
+    assert.equal(again.data.person.awardNominations, 5);
     assert.equal(person.data.person.birthday, '1984-06-02');
   });
 
@@ -197,18 +207,18 @@ describe('tracking', () => {
     assert.equal(r.data.me.liked, true);
     r = await alice('PUT', `/me/items/${ids.movie}/rating`, { rating: 95 });
     assert.equal(r.data.me.rating, 95);
-    assert.deepEqual(r.data.community, { average: 95, count: 1 });
+    assert.deepEqual(pick(r.data.community), { average: 95, count: 1 });
 
     r = await bob('PUT', `/me/items/${ids.movie}/status`, { status: 'completed' });
     r = await bob('PUT', `/me/items/${ids.movie}/rating`, { rating: 68 });
-    assert.deepEqual(r.data.community, { average: 82, count: 2 });
+    assert.deepEqual(pick(r.data.community), { average: 82, count: 2 });
     assert.equal((await bob('PUT', `/me/items/${ids.movie}/rating`, { rating: 101 })).status, 400);
 
     r = await alice('PUT', `/me/items/${ids.movie}/status`, { status: 'not_started' });
     assert.equal(r.data.me.liked, false);
     assert.equal(r.data.me.rating, null);
     assert.equal(r.data.removedLikeAndRating, true);
-    assert.deepEqual(r.data.community, { average: 68, count: 1 });
+    assert.deepEqual(pick(r.data.community), { average: 68, count: 1 });
 
     r = await bob('DELETE', `/me/items/${ids.movie}/rating`);
     assert.equal(r.data.me.rating, null);
@@ -394,5 +404,269 @@ describe('bulk import', () => {
     const job = await waitForJob();
     assert.equal(job.imported, 1);
     assert.equal(job.skipped, 1);
+  });
+});
+
+const isoDay = (offsetDays) => new Date(Date.now() + offsetDays * 86_400_000).toISOString().slice(0, 10);
+
+describe('release dates, favorites and episode ratings', () => {
+  test('unreleased titles cannot be rated or reviewed until they are out', async () => {
+    let r = await admin('POST', '/admin/items', { type: 'movie', title: 'Tomorrow Film', releaseDate: isoDay(30), runtimeMinutes: 100 });
+    ids.future = r.data.itemId;
+    r = await admin('POST', '/admin/items', { type: 'movie', title: 'Fresh Film', releaseDate: isoDay(-5), runtimeMinutes: 95 });
+    ids.fresh = r.data.itemId;
+
+    r = await alice('GET', `/items/${ids.future}`);
+    assert.equal(r.data.community.released, false);
+    await alice('PUT', `/me/items/${ids.future}/status`, { status: 'completed' });
+    r = await alice('PUT', `/me/items/${ids.future}/rating`, { rating: 50 });
+    assert.equal(r.status, 409);
+    assert.equal(r.data.code, 'NOT_RELEASED');
+    r = await alice('PUT', `/me/items/${ids.future}/review`, { body: 'Seen it early!' });
+    assert.equal(r.data.code, 'NOT_RELEASED');
+
+    const cards = (await guest('GET', '/items?type=movie&limit=60')).data.items;
+    assert.equal(cards.find((c) => c.id === ids.future).badge, 'soon');
+    assert.equal(cards.find((c) => c.id === ids.fresh).badge, 'new');
+    assert.equal(cards.find((c) => c.id === ids.movie).badge, null);
+  });
+
+  test('favorites need the title started, up to five per type', async () => {
+    let r = await bob('PUT', `/me/items/${ids.game}/favorite`, { favorite: true });
+    assert.equal(r.status, 409);
+    await bob('PUT', `/me/items/${ids.movie}/status`, { status: 'completed' });
+    r = await bob('PUT', `/me/items/${ids.movie}/favorite`, { favorite: true });
+    assert.equal(r.data.me.favorite, true);
+    const profile = (await guest('GET', '/users/bob')).data;
+    assert.deepEqual(profile.favorites.movie.map((c) => c.id), [ids.movie]);
+    // Back to "not started" clears the favorite too.
+    r = await bob('PUT', `/me/items/${ids.movie}/status`, { status: 'not_started' });
+    assert.equal(r.data.me.favorite, false);
+    await bob('PUT', `/me/items/${ids.movie}/status`, { status: 'completed' });
+    await bob('PUT', `/me/items/${ids.movie}/favorite`, { favorite: true });
+  });
+
+  test('episodes get 1–10 ratings once watched, with an average', async () => {
+    const detail = (await alice('GET', `/items/${ids.show}`)).data;
+    const [first, , , , , sixth] = detail.episodes;
+    let r = await bob('PUT', `/me/episodes/${first.id}/rating`, { rating: 8 });
+    assert.equal(r.status, 409);
+    await bob('PUT', `/me/episodes/${first.id}/watched`, { watched: true });
+    r = await bob('PUT', `/me/episodes/${first.id}/rating`, { rating: 11 });
+    assert.equal(r.status, 400);
+    r = await bob('PUT', `/me/episodes/${first.id}/rating`, { rating: 8 });
+    assert.equal(r.data.me.episodeRatings[first.id], 8);
+    await alice('PUT', `/me/episodes/${first.id}/rating`, { rating: 5 });
+    r = await guest('GET', `/items/${ids.show}`);
+    assert.deepEqual(r.data.community.episodeRatings[first.id], { average: 6.5, count: 2 });
+    r = await bob('PUT', `/me/episodes/${first.id}/rating`, { rating: null });
+    assert.equal(r.data.me.episodeRatings[first.id], undefined);
+    assert.ok(sixth);
+  });
+});
+
+describe('social', () => {
+  test('profiles show stats, lists and time per type; the watchlist stays private', async () => {
+    const r = await guest('GET', '/users/alice');
+    assert.equal(r.data.user.username, 'alice');
+    assert.equal(r.data.isMe, false);
+    const s = r.data.stats;
+    assert.equal(s.showsStarted, 1);
+    assert.ok(s.episodesWatched >= 5);
+    assert.equal(s.minutes.total, s.minutes.movie + s.minutes.show + s.minutes.game);
+    assert.equal(s.minutes.game, 1800);
+
+    const games = await guest('GET', '/users/alice/games');
+    assert.deepEqual(games.data.items.map((c) => c.id), [ids.game]);
+    assert.equal(games.data.items[0].me.status, 'completed'); // the profile owner's status
+    assert.equal((await guest('GET', '/users/alice/watchlist')).status, 403);
+    assert.equal((await alice('GET', '/users/alice/watchlist')).data.items.length, 2);
+    assert.equal((await guest('GET', '/users/alice/nope')).status, 400);
+    assert.equal((await guest('GET', '/users/nobody')).status, 404);
+  });
+
+  test('follow, reviews and the feed', async () => {
+    assert.equal((await guest('PUT', '/users/alice/follow', { following: true })).status, 401);
+    assert.equal((await bob('PUT', '/users/bob/follow', { following: true })).status, 400);
+    let r = await bob('PUT', '/users/alice/follow', { following: true });
+    assert.deepEqual(r.data, { following: true, followers: 1 });
+    assert.equal((await bob('GET', '/users/alice')).data.viewerFollows, true);
+
+    r = await alice('PUT', `/me/items/${ids.movie}/review`, { body: 'Not started, should fail' });
+    assert.equal(r.data.code, 'NOT_STARTED');
+    await alice('PUT', `/me/items/${ids.movie}/status`, { status: 'completed' });
+    await alice('PUT', `/me/items/${ids.movie}/rating`, { rating: 82 });
+    r = await alice('PUT', `/me/items/${ids.movie}/review`, { body: 'A quiet, gorgeous space film.' });
+    assert.equal(r.data.reviews[0].body, 'A quiet, gorgeous space film.');
+    assert.equal(r.data.reviews[0].rating, 82);
+    r = await alice('PUT', `/me/items/${ids.movie}/review`, { body: 'Edited: a quiet, gorgeous space film.' });
+    assert.equal(r.data.reviews.length, 1);
+    assert.equal((await alice('PUT', `/me/items/${ids.movie}/review`, { body: ' ' })).status, 400);
+
+    const reviews = (await guest('GET', `/items/${ids.movie}/reviews`)).data.reviews;
+    assert.equal(reviews[0].user.username, 'alice');
+
+    const feed = (await bob('GET', '/me/feed')).data;
+    assert.equal(feed.following, 1);
+    const kinds = feed.entries.filter((e) => e.user.username === 'alice').map((e) => e.kind);
+    assert.ok(kinds.includes('reviewed'));
+    assert.ok(kinds.includes('rated'));
+    const reviewEntry = feed.entries.find((e) => e.kind === 'reviewed');
+    assert.equal(reviewEntry.item.title, 'The Long Orbit');
+    assert.match(reviewEntry.review, /gorgeous/);
+    // One "reviewed" entry, even after editing.
+    assert.equal(kinds.filter((k) => k === 'reviewed').length, 1);
+    // Bob's own activity is in his feed; the admin's is not (not followed).
+    assert.ok(feed.entries.some((e) => e.mine));
+
+    // Undoing removes it from the feed.
+    await alice('DELETE', `/me/items/${ids.movie}/review`);
+    const after = (await bob('GET', '/me/feed')).data.entries;
+    assert.ok(!after.some((e) => e.kind === 'reviewed'));
+
+    r = await bob('GET', '/users/alice/followers');
+    assert.deepEqual(r.data.users.map((u) => u.username), ['bob']);
+    r = await bob('PUT', '/users/alice/follow', { following: false });
+    assert.equal(r.data.followers, 0);
+  });
+
+  test('search finds titles first, then people and users', async () => {
+    let r = await guest('GET', '/search?q=orbit');
+    assert.equal(r.data.items[0].title, 'The Long Orbit');
+    r = await guest('GET', '/search?q=mara');
+    assert.equal(r.data.people[0].name, 'Mara Quill');
+    r = await guest('GET', '/search?q=ali');
+    assert.deepEqual(r.data.users.map((u) => u.username), ['alice']);
+    r = await guest('GET', `/search?q=${encodeURIComponent("100%_")}`);
+    assert.equal(r.data.items.length, 0);
+  });
+});
+
+describe('franchises, tags and shelves', () => {
+  test('a child franchise sits inside its parent', async () => {
+    assert.equal((await alice('POST', '/admin/franchises', { name: 'Orbitverse' })).status, 403);
+    let r = await admin('POST', '/admin/franchises', { name: 'Orbitverse', description: 'Everything orbit.' });
+    const parent = r.data.franchiseId;
+    r = await admin('POST', '/admin/franchises', { name: 'Long Orbit Saga', parentId: parent });
+    const child = r.data.franchiseId;
+    assert.equal((await admin('POST', '/admin/franchises', { name: 'orbitverse' })).status, 409);
+    // No loops.
+    assert.equal((await admin('PATCH', `/admin/franchises/${parent}`, { name: 'Orbitverse', parentId: child })).status, 400);
+
+    await admin('PUT', `/admin/franchises/${child}/items`, { itemIds: [ids.fresh, ids.movie] });
+    await admin('PUT', `/admin/franchises/${parent}/items`, { itemIds: [ids.show] });
+
+    r = await guest('GET', `/franchises/${child}`);
+    assert.deepEqual(r.data.items.map((i) => i.id), [ids.fresh, ids.movie]); // watch order
+    assert.deepEqual(r.data.ancestors.map((a) => a.name), ['Orbitverse']);
+
+    r = await guest('GET', `/franchises/${parent}`);
+    assert.deepEqual(new Set(r.data.items.map((i) => i.id)), new Set([ids.show, ids.movie, ids.fresh]));
+    assert.equal(r.data.items[0].id, ids.show);
+    assert.equal(r.data.items.find((i) => i.id === ids.movie).viaFranchise.name, 'Long Orbit Saga');
+    assert.equal(r.data.children[0].itemCount, 2);
+
+    r = await guest('GET', `/items/${ids.movie}`);
+    assert.deepEqual(r.data.franchises.map((f) => [f.name, f.parent.name]), [['Long Orbit Saga', 'Orbitverse']]);
+    r = await guest('GET', '/franchises');
+    assert.equal(r.data.franchises.find((f) => f.id === parent).itemCount, 3);
+    ids.franchise = parent;
+  });
+
+  test('bulk-imported titles are tagged; admins tag by hand too', async () => {
+    let r = await admin('GET', '/admin/tags');
+    const popular = r.data.tags.find((t) => t.name === 'Popular');
+    assert.ok(popular.items >= 4);
+    r = await admin('PUT', `/admin/items/${ids.game}/tags`, { tags: ['Cozy', 'cozy', 'Indie'] });
+    assert.deepEqual(r.data.tags.map((t) => t.name), ['Cozy', 'Indie']);
+    r = await guest('GET', `/items/${ids.game}`);
+    assert.deepEqual(r.data.tags.map((t) => t.name), ['Cozy', 'Indie']);
+  });
+
+  test('admins choose the shelves of each page', async () => {
+    let r = await guest('GET', '/shelves/home');
+    // Personal shelves are hidden from guests.
+    assert.ok(!r.data.shelves.some((s) => s.kind === 'continue' || s.kind === 'feed'));
+    const upcoming = r.data.shelves.find((s) => s.kind === 'upcoming');
+    assert.deepEqual(upcoming.items.map((i) => i.id), [ids.future]);
+    assert.ok(r.data.shelves.find((s) => s.kind === 'new').items.some((i) => i.id === ids.fresh));
+
+    r = await alice('GET', '/shelves/home');
+    assert.ok(r.data.shelves.some((s) => s.kind === 'feed'));
+
+    const { data } = await admin('GET', '/admin/shelves');
+    const cozy = data.tags.find((t) => t.name === 'Cozy');
+    assert.equal((await admin('PUT', '/admin/shelves/game', { shelves: [{ title: 'Cozy', kind: 'tag' }] })).status, 400);
+    r = await admin('PUT', '/admin/shelves/game', {
+      shelves: [
+        { title: 'Cozy picks', kind: 'tag', tagId: cozy.id },
+        { title: 'Orbitverse', kind: 'franchise', franchiseId: ids.franchise },
+        { title: 'All games', kind: 'all' },
+      ],
+    });
+    assert.deepEqual(r.data.shelves.map((s) => s.kind), ['tag', 'franchise', 'all']);
+    r = await guest('GET', '/shelves/game');
+    assert.deepEqual(r.data.shelves[0].items.map((i) => i.id), [ids.game]);
+    assert.equal(r.data.shelves[1].items.length, 0); // the franchise has no games
+    assert.equal(r.data.shelves[2].items, undefined);
+    assert.equal((await guest('GET', '/shelves/nope')).status, 404);
+  });
+});
+
+describe('admin: users, support and history', () => {
+  test('admins list, add, promote and remove users', async () => {
+    assert.equal((await alice('GET', '/admin/users')).status, 403);
+    let r = await admin('GET', '/admin/users?q=ali');
+    assert.deepEqual(r.data.users.map((u) => u.username), ['alice']);
+    r = await admin('POST', '/admin/users', { username: 'carol', email: 'carol@example.com', password: 'carolpass1', role: 'user' });
+    assert.equal(r.status, 201);
+    const carolId = r.data.userId;
+    const carol = client();
+    assert.equal((await carol('POST', '/auth/login', { login: 'carol', password: 'carolpass1' })).status, 200);
+    await admin('PATCH', `/admin/users/${carolId}`, { role: 'admin' });
+    assert.equal((await carol('GET', '/admin/users')).status, 200);
+    const me = (await admin('GET', '/admin/users?q=boss')).data.users[0];
+    assert.equal((await admin('PATCH', `/admin/users/${me.id}`, { role: 'user' })).status, 400);
+    assert.equal((await admin('DELETE', `/admin/users/${me.id}`)).status, 400);
+    assert.equal((await admin('DELETE', `/admin/users/${carolId}`)).status, 200);
+    // Deleted users are logged out at once.
+    assert.equal((await carol('GET', '/admin/users')).status, 401);
+  });
+
+  test('members message the team and admins answer', async () => {
+    let r = await alice('POST', '/me/support', { subject: 'Missing poster', body: 'Tin Garden has no poster.' });
+    assert.equal(r.status, 201);
+    const threadId = r.data.thread.id;
+    assert.equal((await admin('GET', '/me/badges')).data.adminInbox, 1);
+    assert.equal((await bob('GET', `/me/support/${threadId}`)).status, 404);
+
+    r = await admin('GET', `/admin/support/${threadId}`);
+    assert.equal(r.data.messages[0].author, 'alice');
+    assert.equal((await admin('GET', '/me/badges')).data.adminInbox, 0);
+    await admin('POST', `/admin/support/${threadId}/messages`, { body: 'Fixed, thanks!' });
+    await admin('PATCH', `/admin/support/${threadId}`, { status: 'closed' });
+
+    assert.equal((await alice('GET', '/me/badges')).data.support, 1);
+    r = await alice('GET', `/me/support/${threadId}`);
+    assert.equal(r.data.messages[1].author, 'DigShelf team');
+    assert.equal(r.data.thread.status, 'closed');
+    assert.equal((await alice('GET', '/me/badges')).data.support, 0);
+    // Writing again reopens it.
+    r = await alice('POST', `/me/support/${threadId}/messages`, { body: 'One more thing…' });
+    assert.equal(r.data.thread.status, 'open');
+    assert.equal((await alice('POST', '/me/support', { subject: '', body: 'x' })).status, 400);
+  });
+
+  test('the import history says who imported what', async () => {
+    const r = await admin('GET', '/admin/import-log');
+    const actions = r.data.entries.map((e) => e.action);
+    for (const a of ['import', 'bulk', 'refresh', 'manual']) assert.ok(actions.includes(a), a);
+    const bulk = r.data.entries.find((e) => e.action === 'bulk' && e.itemType === 'movie');
+    assert.equal(bulk.admin.username, 'boss');
+    assert.equal(bulk.details.listLabel, 'Popular');
+    assert.equal(typeof bulk.details.imported, 'number');
+    const imp = r.data.entries.find((e) => e.action === 'import' && e.itemType === 'show');
+    assert.equal(imp.title, 'Harbor Lights');
+    assert.equal((await admin('GET', '/admin/import-log?action=refresh')).data.entries.every((e) => e.action === 'refresh'), true);
   });
 });

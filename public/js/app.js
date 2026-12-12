@@ -11,9 +11,18 @@ import { loginPage, registerPage } from './pages/auth.js';
 import { browsePage } from './pages/browse.js';
 import { homePage } from './pages/home.js';
 import { itemPage } from './pages/item.js';
-import { notFoundPage, profilePage } from './pages/misc.js';
+import { adminFranchiseEditor, adminFranchises } from './pages/admin/franchises.js';
+import { adminHistory } from './pages/admin/history.js';
+import { adminShelves } from './pages/admin/shelves.js';
+import { adminUsers } from './pages/admin/users.js';
+import { searchBox } from './components/search-box.js';
+import { feedPage } from './pages/feed.js';
+import { franchisePage, franchisesPage } from './pages/franchise.js';
+import { notFoundPage } from './pages/misc.js';
 import { personPage } from './pages/person.js';
-import { watchlistPage } from './pages/watchlist.js';
+import { myProfileRedirect, profilePage } from './pages/profile.js';
+import { searchPage } from './pages/search.js';
+import { adminSupportPage, adminSupportThreadPage, supportPage, supportThreadPage } from './pages/support.js';
 import { navigate, render, route, setNotFound, startRouter } from './router.js';
 import { isAdmin, onUserChange, setUser, state } from './state.js';
 import { showSessionExpired, toast } from './ui.js';
@@ -27,8 +36,16 @@ route('/item/:id', itemPage);
 route('/person/:id', personPage);
 route('/login', loginPage);
 route('/register', registerPage);
-route('/watchlist', watchlistPage, { auth: true });
-route('/profile', profilePage, { auth: true });
+route('/search', searchPage);
+route('/franchises', franchisesPage);
+route('/franchise/:id', franchisePage);
+route('/u/:username', profilePage);
+route('/u/:username/:tab', profilePage);
+route('/feed', feedPage, { auth: true });
+route('/support', supportPage, { auth: true });
+route('/support/:id', supportThreadPage, { auth: true });
+route('/watchlist', myProfileRedirect('watchlist'), { auth: true });
+route('/profile', myProfileRedirect(null), { auth: true });
 route('/admin', adminDashboard, { auth: true, admin: true });
 route('/admin/import', adminImport, { auth: true, admin: true });
 route('/admin/bulk-import', adminBulkImport, { auth: true, admin: true });
@@ -36,9 +53,36 @@ route('/admin/items', adminItems, { auth: true, admin: true });
 route('/admin/items/:id', adminEditor, { auth: true, admin: true });
 route('/admin/new-item', adminNewItem, { auth: true, admin: true });
 route('/admin/new-person', adminNewPerson, { auth: true, admin: true });
+route('/admin/shelves', adminShelves, { auth: true, admin: true });
+route('/admin/franchises', adminFranchises, { auth: true, admin: true });
+route('/admin/franchises/:id', adminFranchiseEditor, { auth: true, admin: true });
+route('/admin/users', adminUsers, { auth: true, admin: true });
+route('/admin/support', adminSupportPage, { auth: true, admin: true });
+route('/admin/support/:id', adminSupportThreadPage, { auth: true, admin: true });
+route('/admin/history', adminHistory, { auth: true, admin: true });
 setNotFound(notFoundPage);
 
-// ── Top bar: "Log in", or an avatar with a menu ──
+// ── Top bar: search, then "Log in" or an avatar with a menu ──
+const search = searchBox();
+document.getElementById('nav-search').append(search.el);
+
+// Unread support replies (members) and new messages (admins) show as a dot.
+let badges = {};
+async function refreshBadges() {
+  if (!state.user) return (badges = {});
+  try {
+    const next = await api('/me/badges');
+    const changed = JSON.stringify(next) !== JSON.stringify(badges);
+    badges = next;
+    if (changed) drawAccount();
+  } catch {
+    /* not important */
+  }
+}
+setInterval(refreshBadges, 60_000);
+addEventListener('popstate', refreshBadges);
+document.addEventListener('click', (e) => e.target.closest('a[href^="/support"], a[href^="/admin/support"]') && setTimeout(refreshBadges, 800));
+
 let closeMenuOnOutsideClick = () => {};
 document.addEventListener('click', (e) => closeMenuOnOutsideClick(e.target));
 
@@ -53,15 +97,18 @@ function drawAccount() {
     'div',
     { class: 'account-menu glass', role: 'menu' },
     h('div', { class: 'account-name' }, h('b', {}, state.user.username), isAdmin() ? h('span', { class: 'badge' }, 'Admin') : null),
-    h('a', { href: '/profile', role: 'menuitem' }, icon('user'), 'Profile'),
-    h('a', { href: '/watchlist', role: 'menuitem' }, icon('bookmark'), 'Watchlist'),
-    isAdmin() ? h('a', { href: '/admin', role: 'menuitem' }, icon('edit'), 'Admin') : null,
+    h('a', { href: `/u/${encodeURIComponent(state.user.username)}`, role: 'menuitem' }, icon('user'), 'Profile'),
+    h('a', { href: `/u/${encodeURIComponent(state.user.username)}/watchlist`, role: 'menuitem' }, icon('bookmark'), 'Watchlist'),
+    h('a', { href: '/feed', role: 'menuitem' }, icon('users'), 'Feed'),
+    h('a', { href: '/support', role: 'menuitem' }, icon('mail'), 'Contact the team', badges.support ? h('span', { class: 'menu-count' }, String(badges.support)) : null),
+    isAdmin() ? h('a', { href: '/admin', role: 'menuitem' }, icon('edit'), 'Admin', badges.adminInbox ? h('span', { class: 'menu-count' }, String(badges.adminInbox)) : null) : null,
     h('button', { type: 'button', role: 'menuitem', onclick: logout }, icon('arrow'), 'Log out'),
   );
   const avatar = h(
     'button',
     { type: 'button', class: 'avatar', 'aria-haspopup': 'menu', 'aria-expanded': 'false', 'aria-label': `Account menu for ${state.user.username}` },
     state.user.username[0].toUpperCase(),
+    badges.support || badges.adminInbox ? h('span', { class: 'avatar-dot', 'aria-label': 'New messages' }) : null,
   );
   const wrap = h('div', { class: 'account' }, avatar, menu);
 
@@ -96,7 +143,9 @@ async function logout() {
 
 // ── Start ──
 onUserChange((user) => {
+  badges = {};
   drawAccount();
+  refreshBadges();
   // Logged out (or the session expired): redraw the page so it shows the logged-out view.
   if (!user) render({ scroll: false });
 });
@@ -110,4 +159,5 @@ try {
   /* the page still works logged out */
 }
 drawAccount();
+refreshBadges();
 render();

@@ -4,6 +4,8 @@ import { ITEM_TYPES } from '../lib/constants.js';
 import { idParam, oneOf } from '../lib/validate.js';
 import { SORTS, countItems, getItemDetail, getPerson, listCards } from '../services/catalog.js';
 import { getTracking } from '../services/tracking.js';
+import { franchisesOfItem } from '../services/franchises.js';
+import { itemTags } from '../services/shelves.js';
 
 export const catalogRoutes = Router();
 
@@ -29,8 +31,8 @@ catalogRoutes.get('/items', async (req, res) => {
 catalogRoutes.get('/items/:id', async (req, res) => {
   const itemId = idParam(req.params.id);
   const detail = await getItemDetail(itemId);
-  const tracking = await getTracking(itemId, req.user?.id ?? null);
-  res.json({ ...detail, ...tracking });
+  const [tracking, franchises, tags] = await Promise.all([getTracking(itemId, req.user?.id ?? null), franchisesOfItem(itemId), itemTags(itemId)]);
+  res.json({ ...detail, ...tracking, franchises, tags });
 });
 
 catalogRoutes.get('/people/:id', async (req, res) => {

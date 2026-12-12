@@ -56,6 +56,18 @@ export async function adminBulkImport() {
 
   // ── Progress ──
   let timer = null;
+  // The progress panel is redrawn every 1.5 s; remember whether "Recent problems"
+  // is open (and where it was scrolled) so it doesn't snap shut while being read.
+  let problemsOpen = false;
+  let problemsScroll = 0;
+  function problemsPanel(errors) {
+    const list = h('ul', {}, errors.map((e) => h('li', {}, e)));
+    const panel = h('details', { class: 'bulk-errors', open: problemsOpen }, h('summary', {}, `Recent problems (${errors.length})`), list);
+    panel.addEventListener('toggle', () => (problemsOpen = panel.open));
+    list.addEventListener('scroll', () => (problemsScroll = list.scrollTop));
+    requestAnimationFrame(() => (list.scrollTop = problemsScroll));
+    return panel;
+  }
   function drawJob(job) {
     if (!job) return replace(progressEl, h('p', { class: 'muted' }, 'No bulk import has run since the server last started.'));
     const running = job.status === 'running';
@@ -85,7 +97,7 @@ export async function adminBulkImport() {
       h('div', { class: 'bulk-stats' }, stat('imported', job.imported, 'is-good'), stat('already here', job.skipped), stat('failed', job.failed, job.failed ? 'is-bad' : '')),
       running && job.current ? h('p', { class: 'muted small' }, `Now: ${job.current}`) : null,
       job.status === 'failed' ? h('p', { class: 'inline-msg inline-msg--error' }, job.phase) : null,
-      job.errors.length ? h('details', { class: 'bulk-errors' }, h('summary', {}, 'Recent problems'), h('ul', {}, job.errors.map((e) => h('li', {}, e)))) : null,
+      job.errors.length ? problemsPanel(job.errors) : null,
       running ? h('p', { class: 'muted small' }, 'Keep this page open: on the free hosting plan the server sleeps when no one is visiting.') : null,
       !running && job.imported ? h('a', { class: 'btn btn--ghost btn--small', href: TYPE_PATH[job.type] }, `See ${TYPE_PLURAL[job.type].toLowerCase()}`, icon('arrow')) : null,
     );

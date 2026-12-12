@@ -1,0 +1,220 @@
+// /admin/shelves — which rows appear on Home, Movies, TV Shows and Games, in
+// what order. Also: the list of tags (rename / delete).
+import { api } from '../../api.js';
+import { h, icon, replace } from '../../dom.js';
+import { TYPE_PATH, plural } from '../../format.js';
+import { setTitle } from '../../router.js';
+import { busy, confirmDialog, inlineMessage, toast } from '../../ui.js';
+import { adminHead } from './common.js';
+
+const PAGES = { home: 'Home', movie: 'Movies', show: 'TV Shows', game: 'Video Games' };
+const DEFAULT_TITLES = {
+  continue: 'Continue watching',
+  feed: 'From people you follow',
+  new: 'New releases',
+  upcoming: 'Coming soon',
+  popular: 'Popular',
+  top_rated: 'Top rated',
+  most_liked: 'Most liked',
+  recent: 'Recently added',
+  tag: 'Tagged',
+  franchise: 'Franchise',
+  all: 'Everything',
+};
+
+export async function adminShelves({ query }) {
+  setTitle('Pages & shelves');
+  const data = await api('/admin/shelves');
+  const page = PAGES[query.get('page')] ? query.get('page') : 'home';
+  let rows = data.pages[page].map((s) => ({ ...s }));
+  let dirty = false;
+
+  const listEl = h('ol', { class: 'shelf-editor' });
+  const message = h('div', { 'aria-live': 'polite' });
+  const save = h('button', { type: 'button', class: 'btn btn--accent' }, 'Save order & shelves');
+  const status = h('span', { class: 'muted' });
+
+  const markDirty = () => {
+    dirty = true;
+    status.textContent = 'Unsaved changes';
+  };
+
+  function select(options, value, onChange, label) {
+    const el = h('select', { class: 'select select--small', 'aria-label': label }, options.map(([v, text]) => h('option', { value: v ?? '', selected: String(v ?? '') === String(value ?? '') }, text)));
+    el.addEventListener('change', () => onChange(el.value || null));
+    return el;
+  }
+
+  function draw() {
+    replace(
+      listEl,
+      rows.map((s, i) => {
+        const kind = data.kinds.find((k) => k.id === s.kind);
+        const titleInput = h('input', { class: 'input input--small', value: s.title, maxlength: '80', 'aria-label': 'Shelf title' });
+        titleInput.addEventListener('input', () => ((s.title = titleInput.value), markDirty()));
+        const move = (delta) => {
+          const j = i + delta;
+          if (j < 0 || j >= rows.length) return;
+          [rows[i], rows[j]] = [rows[j], rows[i]];
+          markDirty();
+          draw();
+          listEl.children[j]?.querySelector(delta < 0 ? '.move-up' : '.move-down')?.focus();
+        };
+        return h(
+          'li',
+          { class: 'shelf-edit-row glass' },
+          h('span', { class: 'shelf-edit-pos' }, String(i + 1)),
+          h(
+            'div',
+            { class: 'shelf-edit-fields' },
+            titleInput,
+            select(
+              data.kinds.map((k) => [k.id, k.label]),
+              s.kind,
+              (v) => {
+                const oldDefault = DEFAULT_TITLES[s.kind];
+                s.kind = v;
+                if (!s.title || s.title === oldDefault) s.title = DEFAULT_TITLES[v];
+                markDirty();
+                draw();
+              },
+              'What it shows',
+            ),
+            page === 'home' && !['feed', 'continue'].includes(s.kind)
+              ? select([[null, 'All types'], ['movie', 'Movies'], ['show', 'TV Shows'], ['game', 'Games']], s.itemType, (v) => ((s.itemType = v), markDirty()), 'Type')
+              : null,
+            kind?.needs === 'tag'
+              ? select([[null, 'Pick a tag…'], ...data.tags.map((t) => [t.id, `${t.name} (${t.items})`])], s.tagId, (v) => ((s.tagId = v && Number(v)), markDirty()), 'Tag')
+              : null,
+            kind?.needs === 'franchise'
+              ? select([[null, 'Pick a franchise…'], ...data.franchises.map((f) => [f.id, f.name])], s.franchiseId, (v) => ((s.franchiseId = v && Number(v)), markDirty()), 'Franchise')
+              : null,
+          ),
+          h(
+            'div',
+            { class: 'shelf-edit-actions' },
+            h('button', { type: 'button', class: 'icon-btn move-up', 'aria-label': `Move "${s.title}" up`, disabled: i === 0, onclick: () => move(-1) }, icon('up')),
+            h('button', { type: 'button', class: 'icon-btn move-down', 'aria-label': `Move "${s.title}" down`, disabled: i === rows.length - 1, onclick: () => move(1) }, icon('down')),
+            h('button', { type: 'button', class: 'icon-btn icon-btn--danger', 'aria-label': `Remove "${s.title}"`, onclick: () => ((rows = rows.filter((r) => r !== s)), markDirty(), draw()) }, icon('trash')),
+          ),
+        );
+      }),
+    );
+  }
+
+  save.addEventListener('click', () =>
+    busy(save, async () => {
+      try {
+        const result = await api(`/admin/shelves/${page}`, { method: 'PUT', body: { shelves: rows } });
+        rows = result.shelves.map((s) => ({ ...s }));
+        dirty = false;
+        status.textContent = 'Saved';
+        message.replaceChildren();
+        draw();
+        toast(`${PAGES[page]} shelves saved`);
+      } catch (error) {
+        inlineMessage(message, error.message);
+      }
+    }),
+  );
+  const add = h('button', { type: 'button', class: 'btn btn--ghost' }, icon('plus'), 'Add a shelf');
+  add.addEventListener('click', () => {
+    rows.push({ title: DEFAULT_TITLES.popular, kind: 'popular', itemType: null, tagId: null, franchiseId: null });
+    markDirty();
+    draw();
+    listEl.lastElementChild?.querySelector('input')?.focus();
+  });
+
+  // Leaving with unsaved changes? Ask once (page links only).
+  const pills = h(
+    'div',
+    { class: 'pill-group' },
+    Object.entries(PAGES).map(([id, label]) =>
+      h(
+        'a',
+        {
+          class: `pill${id === page ? ' is-active' : ''}`,
+          href: `/admin/shelves?page=${id}`,
+          onclick: async (e) => {
+            if (!dirty) return;
+            e.preventDefault();
+            e.stopPropagation();
+            if (await confirmDialog({ title: 'Discard changes?', message: `Your changes to the ${PAGES[page]} shelves are not saved.`, confirmLabel: 'Discard' })) {
+              dirty = false;
+              e.target.click();
+            }
+          },
+        },
+        label,
+      ),
+    ),
+  );
+
+  draw();
+  return h(
+    'div',
+    { class: 'admin-page' },
+    adminHead('Pages & shelves', 'Choose the rows on each page and their order. Empty shelves are hidden automatically; personal ones (continue, feed) only show to logged-in members.'),
+    pills,
+    h('section', { class: 'glass editor-section' }, h('div', { class: 'section-head' }, h('h2', {}, `${PAGES[page]} page`), h('a', { class: 'see-all', href: page === 'home' ? '/' : TYPE_PATH[page] }, 'View page →')), listEl, message, h('div', { class: 'form-actions form-actions--split' }, add, h('div', { class: 'form-actions' }, status, save))),
+    tagsSection(data.tags),
+  );
+}
+
+function tagsSection(initial) {
+  const section = h('section', { class: 'glass editor-section' });
+  const draw = (tags) =>
+    replace(
+      section,
+      h('h2', {}, 'Tags'),
+      h('p', { class: 'muted' }, 'Add tags to titles in the item editor. Bulk imports tag titles by list (e.g. “Popular”).'),
+      tags.length
+        ? h(
+            'ul',
+            { class: 'tag-admin-list' },
+            tags.map((t) => {
+              const name = h('input', { class: 'input input--small', value: t.name, maxlength: '40', 'aria-label': `Rename tag ${t.name}` });
+              const saveName = async () => {
+                if (name.value.trim() === t.name) return;
+                try {
+                  draw((await api(`/admin/tags/${t.id}`, { method: 'PATCH', body: { name: name.value } })).tags);
+                  toast('Tag renamed');
+                } catch (error) {
+                  toast(error.message, 'error');
+                  name.value = t.name;
+                }
+              };
+              name.addEventListener('change', saveName);
+              name.addEventListener('keydown', (e) => e.key === 'Enter' && (e.preventDefault(), name.blur()));
+              return h(
+                'li',
+                { class: 'tag-admin-row' },
+                icon('tag'),
+                name,
+                h('span', { class: 'muted' }, plural(t.items, 'title')),
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    class: 'icon-btn icon-btn--danger',
+                    'aria-label': `Delete tag ${t.name}`,
+                    onclick: async () => {
+                      if (!(await confirmDialog({ title: `Delete the tag “${t.name}”?`, message: 'It is removed from every title, and shelves that use it disappear.', confirmLabel: 'Delete tag', danger: true }))) return;
+                      try {
+                        draw((await api(`/admin/tags/${t.id}`, { method: 'DELETE' })).tags);
+                        toast('Tag deleted');
+                      } catch (error) {
+                        toast(error.message, 'error');
+                      }
+                    },
+                  },
+                  icon('trash'),
+                ),
+              );
+            }),
+          )
+        : h('p', { class: 'muted' }, 'No tags yet.'),
+    );
+  draw(initial);
+  return section;
+}

@@ -5,7 +5,9 @@
 // answers with fresh tracking data, and the page re-draws from that answer.
 import { api } from '../api.js';
 import { peopleRow } from '../components/people-row.js';
+import { episodesSection } from '../components/episodes.js';
 import { ratingBox } from '../components/rating-box.js';
+import { reviewsSection } from '../components/reviews.js';
 import { h, icon, replace } from '../dom.js';
 import {
   TYPE_LABEL,
@@ -13,6 +15,7 @@ import {
   TYPE_PLURAL,
   episodeCode,
   formatDate,
+  startVerb,
   formatRuntime,
   isFuture,
   plural,
@@ -20,7 +23,7 @@ import {
 } from '../format.js';
 import { goToLogin, setTitle } from '../router.js';
 import { isAdmin, state } from '../state.js';
-import { busy, confirmDialog, posterImage, toast } from '../ui.js';
+import { busy, posterImage, toast } from '../ui.js';
 
 const SOURCE_NAME = { tmdb: 'TMDB', igdb: 'IGDB' };
 
@@ -56,10 +59,12 @@ export async function itemPage({ params, query }) {
   const progress = h('div', { class: 'show-progress' });
   const rating = ratingBox({
     type: item.type,
+    releaseDate: item.releaseDate,
     onSave: (score) => act(put(`/me/items/${item.id}/rating`, { rating: score }), { success: 'Rating saved' }),
     onClear: () => act(() => api(`/me/items/${item.id}/rating`, { method: 'DELETE' }), { success: 'Rating cleared' }),
   });
-  const episodes = item.type === 'show' ? episodeSection() : null;
+  const episodes = item.type === 'show' ? episodesSection({ item, data, act, initialEpisodeId: Number(query.get('ep')) || null }) : null;
+  const reviews = reviewsSection({ item, getData: () => data });
 
   function statusControl() {
     const me = data.me;
@@ -136,7 +141,27 @@ export async function itemPage({ params, query }) {
       listed ? 'On watchlist' : 'Watchlist',
     );
 
-    replace(controls, statusControl(), h('div', { class: 'control-buttons' }, likeBtn, listBtn));
+    const favorite = Boolean(me?.favorite);
+    const favBtn = h(
+      'button',
+      {
+        type: 'button',
+        class: `btn btn--icon-text fav-btn${favorite ? ' is-on' : ''}`,
+        'aria-pressed': String(favorite),
+        'aria-disabled': state.user && !started ? 'true' : null,
+        title: favorite ? 'Shown on your profile' : 'Add to the favorites on your profile (up to 5 per type)',
+        onclick: (e) => {
+          if (state.user && !started) return toast(`Start ${startVerb(item.type)} first, then you can make it a favorite.`, 'info');
+          busy(e.currentTarget, () =>
+            act(put(`/me/items/${item.id}/favorite`, { favorite: !favorite }), { success: favorite ? 'Removed from your favorites' : 'Added to the favorites on your profile' }).catch(() => {}),
+          );
+        },
+      },
+      icon('star'),
+      favorite ? 'Favorite' : 'Favorite',
+    );
+
+    replace(controls, statusControl(), h('div', { class: 'control-buttons' }, likeBtn, favBtn, listBtn));
   }
 
   function drawProgress() {
@@ -171,144 +196,7 @@ export async function itemPage({ params, query }) {
     drawProgress();
     rating.update({ me: data.me, community: data.community, loggedIn: Boolean(state.user) });
     episodes?.update();
-  }
-
-  // ── Episodes (shows) ──
-  function episodeSection() {
-    const seasons = [...new Set(data.episodes.map((e) => e.season))];
-    const wantedEpisode = Number(query.get('ep')) || null;
-    const startEp = data.episodes.find((e) => e.id === wantedEpisode) || data.episodes.find((e) => e.id === data.me?.nextEpisode?.id);
-    let season = startEp?.season ?? seasons[0];
-
-    const bubbles = h('div', { class: 'season-bubbles', role: 'tablist', 'aria-label': 'Seasons' });
-    const list = h('div', { class: 'episode-grid', role: 'tabpanel' });
-    const markAll = h('button', { type: 'button', class: 'btn btn--ghost btn--small' }, icon('check'), 'Mark all watched');
-    const unmarkAll = h('button', { type: 'button', class: 'btn btn--ghost btn--small' }, 'Unmark all');
-
-    markAll.addEventListener('click', async () => {
-      if (!state.user) return goToLogin();
-      const ok = await confirmDialog({ title: 'Mark every episode watched?', message: `All aired episodes of ${item.title} will be marked as watched.`, confirmLabel: 'Mark all watched' });
-      if (ok) busy(markAll, () => act(put(`/me/items/${item.id}/episodes`, { watched: true }), { success: 'All episodes marked watched' }).catch(() => {}));
-    });
-    unmarkAll.addEventListener('click', async () => {
-      if (!state.user) return goToLogin();
-      const ok = await confirmDialog({
-        title: 'Unmark every episode?',
-        message: 'This clears your progress for this show. Your like and rating will be removed too, since the show goes back to not started.',
-        confirmLabel: 'Unmark all',
-        danger: true,
-      });
-      if (ok) busy(unmarkAll, () => act(put(`/me/items/${item.id}/episodes`, { watched: false }), { success: 'Progress cleared' }).catch(() => {}));
-    });
-
-    const watchedSet = () => new Set(data.me?.watchedEpisodeIds ?? []);
-
-    function drawBubbles() {
-      const watched = watchedSet();
-      replace(
-        bubbles,
-        seasons.map((n) => {
-          const eps = data.episodes.filter((e) => e.season === n && !isFuture(e.airDate));
-          const complete = eps.length > 0 && eps.every((e) => watched.has(e.id));
-          return h(
-            'button',
-            {
-              type: 'button',
-              role: 'tab',
-              class: `season-bubble${n === season ? ' is-active' : ''}${complete ? ' is-complete' : ''}`,
-              'aria-selected': String(n === season),
-              onclick: () => {
-                season = n;
-                drawBubbles();
-                drawList();
-              },
-            },
-            `Season ${n}`,
-            complete ? icon('check') : null,
-          );
-        }),
-      );
-    }
-
-    function drawList() {
-      const watched = watchedSet();
-      replace(
-        list,
-        data.episodes
-          .filter((e) => e.season === season)
-          .map((e) => {
-            const isWatched = watched.has(e.id);
-            const upcoming = isFuture(e.airDate);
-            const toggle = h(
-              'button',
-              {
-                type: 'button',
-                class: `ep-toggle${isWatched ? ' is-on' : ''}`,
-                'aria-pressed': String(isWatched),
-                'aria-label': `${isWatched ? 'Unmark' : 'Mark'} ${episodeCode(e.season, e.episode)} watched`,
-                disabled: upcoming,
-                onclick: (ev) =>
-                  busy(ev.currentTarget, () =>
-                    act(put(`/me/episodes/${e.id}/watched`, { watched: !isWatched }), {
-                      success: `${episodeCode(e.season, e.episode)} ${isWatched ? 'unmarked' : 'watched'}`,
-                    }).catch(() => {}),
-                  ),
-              },
-              icon('check'),
-            );
-            return h(
-              'div',
-              { class: `episode-card glass${isWatched ? ' is-watched' : ''}${upcoming ? ' is-upcoming' : ''}`, id: `ep-${e.id}` },
-              h(
-                'div',
-                { class: 'ep-text' },
-                h('div', { class: 'ep-code' }, `S${e.season} · E${e.episode}`),
-                h('div', { class: 'ep-title' }, e.title || `Episode ${e.episode}`),
-                h('div', { class: 'ep-meta' }, [formatRuntime(e.runtimeMinutes), upcoming ? `Airs ${formatDate(e.airDate)}` : formatDate(e.airDate)].filter(Boolean).join(' · ')),
-              ),
-              toggle,
-            );
-          }),
-      );
-    }
-
-    function focusEpisode(episodeId) {
-      const ep = data.episodes.find((e) => e.id === episodeId);
-      if (!ep) return;
-      if (ep.season !== season) {
-        season = ep.season;
-        drawBubbles();
-        drawList();
-      }
-      const card = document.getElementById(`ep-${episodeId}`);
-      card?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      card?.classList.remove('is-highlight');
-      void card?.offsetWidth; // restart the animation
-      card?.classList.add('is-highlight');
-      card?.querySelector('.ep-toggle')?.focus({ preventScroll: true });
-    }
-
-    const el = data.episodes.length
-      ? h(
-          'section',
-          { class: 'episodes-section', id: 'episodes' },
-          h('div', { class: 'section-head' }, h('h2', {}, 'Episodes'), h('div', { class: 'section-actions' }, markAll, unmarkAll)),
-          bubbles,
-          list,
-        )
-      : h('section', { class: 'episodes-section' }, h('h2', {}, 'Episodes'), h('p', { class: 'muted' }, 'No episodes listed yet.'));
-
-    if (wantedEpisode) setTimeout(() => focusEpisode(wantedEpisode), 300);
-
-    return {
-      el,
-      focusEpisode,
-      update() {
-        if (!data.episodes.length) return;
-        drawBubbles();
-        drawList();
-      },
-    };
+    reviews.update();
   }
 
   // ── Layout ──
@@ -332,6 +220,16 @@ export async function itemPage({ params, query }) {
     else crew.push({ ...c });
   }
 
+  function chips() {
+    const list = [
+      ...data.franchises.map((f) =>
+        h('a', { class: 'chip chip--franchise', href: `/franchise/${f.id}` }, icon('layers'), f.parent ? [h('span', { class: 'muted' }, `${f.parent.name} › `), f.name] : f.name),
+      ),
+      ...data.tags.map((t) => h('span', { class: 'chip chip--tag' }, icon('tag'), t.name)),
+    ];
+    return list.length ? h('div', { class: 'item-chips' }, list) : null;
+  }
+
   const hero = h(
     'section',
     { class: 'item-hero' },
@@ -351,6 +249,10 @@ export async function itemPage({ params, query }) {
         ),
         h('h1', { class: 'item-title' }, item.title),
         h('p', { class: 'item-meta' }, meta.flatMap((m, i) => (i ? [h('span', { class: 'dot', 'aria-hidden': 'true' }, '·'), m] : [m]))),
+        chips(),
+        item.releaseDate && isFuture(item.releaseDate)
+          ? h('div', { class: 'release-note' }, icon('clock'), `Comes out ${formatDate(item.releaseDate, { month: 'long' })}. Ratings and reviews open on release day.`)
+          : null,
         controls,
         progress,
         item.description ? h('p', { class: 'item-description' }, item.description) : h('p', { class: 'item-description muted' }, 'No description yet.'),
@@ -371,6 +273,7 @@ export async function itemPage({ params, query }) {
       peopleRow('Cast', data.cast),
       peopleRow('Crew', crew),
       episodes?.el,
+      reviews.el,
       item.source !== 'manual'
         ? h(
             'p',

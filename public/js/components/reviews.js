@@ -1,0 +1,156 @@
+// Reviews on an item page: everyone's reviews, plus a form for your own.
+// You can review a title once it is out and you've started it; one review
+// per person per title (saving again edits it).
+import { api } from '../api.js';
+import { h, icon, replace } from '../dom.js';
+import { formatDate, ratingLevel, startVerb } from '../format.js';
+import { loginUrl } from '../router.js';
+import { state } from '../state.js';
+import { busy, confirmDialog, inlineMessage, toast } from '../ui.js';
+
+export function timeAgo(iso) {
+  const seconds = (Date.now() - new Date(iso).getTime()) / 1000;
+  const ago = (n, unit) => `${n} ${unit}${n === 1 ? '' : 's'} ago`;
+  if (seconds < 60) return 'just now';
+  if (seconds < 3600) return ago(Math.floor(seconds / 60), 'minute');
+  if (seconds < 86400) return ago(Math.floor(seconds / 3600), 'hour');
+  if (seconds < 7 * 86400) return ago(Math.floor(seconds / 86400), 'day');
+  if (seconds < 35 * 86400) return ago(Math.floor(seconds / (7 * 86400)), 'week');
+  return formatDate(new Date(iso).toISOString().slice(0, 10));
+}
+
+export function userAvatar(user, size = '') {
+  return h('a', { class: `avatar avatar--link ${size}`.trim(), href: `/u/${encodeURIComponent(user.username)}`, 'aria-label': user.username }, user.username[0].toUpperCase());
+}
+
+export function reviewCard(review, { onEdit, onDelete, showItem = false } = {}) {
+  const level = ratingLevel(review.rating);
+  return h(
+    'article',
+    { class: 'review glass' },
+    h(
+      'header',
+      { class: 'review-head' },
+      userAvatar(review.user),
+      h(
+        'div',
+        { class: 'review-who' },
+        h('a', { class: 'review-name', href: `/u/${encodeURIComponent(review.user.username)}` }, review.user.username),
+        h('span', { class: 'muted' }, timeAgo(review.updatedAt), review.edited ? ' · edited' : ''),
+      ),
+      level ? h('span', { class: 'review-score', title: level.label }, `${level.emoji} ${review.rating}`) : null,
+    ),
+    showItem && review.item ? h('a', { class: 'review-item', href: `/item/${review.item.id}` }, review.item.title) : null,
+    h('p', { class: 'review-body' }, review.body),
+    review.mine && onEdit
+      ? h(
+          'div',
+          { class: 'review-actions' },
+          h('button', { type: 'button', class: 'btn btn--ghost btn--small', onclick: onEdit }, icon('edit'), 'Edit'),
+          h('button', { type: 'button', class: 'btn btn--ghost btn--small btn--danger-text', onclick: onDelete }, icon('trash'), 'Delete'),
+        )
+      : null,
+  );
+}
+
+export function reviewsSection({ item, getData }) {
+  let reviews = null;
+  let editing = false;
+  const list = h('div', { class: 'review-list' });
+  const formSlot = h('div', { class: 'review-form-slot' });
+  const count = h('span', { class: 'muted section-count' });
+
+  const mine = () => reviews?.find((r) => r.mine) ?? null;
+
+  function form() {
+    const { me, community } = getData();
+    if (!state.user) {
+      return h('p', { class: 'review-hint' }, h('a', { href: loginUrl() }, 'Log in'), ' to write a review.');
+    }
+    if (community.released === false) return h('p', { class: 'review-hint muted' }, 'Reviews open when it comes out.');
+    if (!me?.started) return h('p', { class: 'review-hint muted' }, `Start ${startVerb(item.type)} it to write a review.`);
+    if (mine() && !editing) return null;
+
+    const textarea = h('textarea', {
+      class: 'input textarea review-input',
+      rows: '4',
+      maxlength: '4000',
+      placeholder: `What did you think of ${item.title}?`,
+      'aria-label': 'Your review',
+    });
+    textarea.value = mine()?.body ?? '';
+    const counter = h('span', { class: 'muted review-counter' }, `${textarea.value.length} / 4000`);
+    textarea.addEventListener('input', () => (counter.textContent = `${textarea.value.length} / 4000`));
+    const message = h('div', { class: 'form-message' });
+    const save = h('button', { type: 'submit', class: 'btn btn--accent btn--small' }, mine() ? 'Save changes' : 'Post review');
+    const el = h(
+      'form',
+      {
+        class: 'review-form glass',
+        onsubmit: (e) => {
+          e.preventDefault();
+          busy(save, async () => {
+            try {
+              const result = await api(`/me/items/${item.id}/review`, { method: 'PUT', body: { body: textarea.value } });
+              const wasEditing = Boolean(mine());
+              reviews = result.reviews;
+              editing = false;
+              draw();
+              toast(wasEditing ? 'Review updated' : 'Review posted — your followers will see it in their feed');
+            } catch (error) {
+              inlineMessage(message, error.message);
+            }
+          });
+        },
+      },
+      h('label', { class: 'review-form-label' }, mine() ? 'Edit your review' : 'Write a review'),
+      textarea,
+      message,
+      h(
+        'div',
+        { class: 'review-form-foot' },
+        counter,
+        editing ? h('button', { type: 'button', class: 'btn btn--ghost btn--small', onclick: () => ((editing = false), draw()) }, 'Cancel') : null,
+        save,
+      ),
+    );
+    if (editing) setTimeout(() => textarea.focus(), 0);
+    return el;
+  }
+
+  async function remove() {
+    const ok = await confirmDialog({ title: 'Delete your review?', message: 'It will disappear from this page and from feeds.', confirmLabel: 'Delete', danger: true });
+    if (!ok) return;
+    try {
+      reviews = (await api(`/me/items/${item.id}/review`, { method: 'DELETE' })).reviews;
+      draw();
+      toast('Review deleted');
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  }
+
+  function draw() {
+    if (!reviews) return;
+    count.textContent = reviews.length ? String(reviews.length) : '';
+    replace(formSlot, form());
+    replace(
+      list,
+      reviews.length
+        ? reviews.map((r) => reviewCard(r, { onEdit: () => ((editing = true), draw()), onDelete: remove }))
+        : h('p', { class: 'muted shelf-empty' }, 'No reviews yet.'),
+    );
+  }
+
+  api(`/items/${item.id}/reviews`)
+    .then((r) => {
+      reviews = r.reviews;
+      draw();
+    })
+    .catch(() => replace(list, h('p', { class: 'muted' }, "Couldn't load reviews.")));
+
+  return {
+    el: h('section', { class: 'reviews-section', id: 'reviews' }, h('div', { class: 'section-head' }, h('h2', {}, 'Reviews ', count)), formSlot, list),
+    update: draw,
+  };
+}

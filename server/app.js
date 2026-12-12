@@ -9,6 +9,7 @@ import { adminRoutes } from './routes/admin.js';
 import { authRoutes } from './routes/auth.js';
 import { catalogRoutes } from './routes/catalog.js';
 import { trackingRoutes } from './routes/tracking.js';
+import { socialRoutes } from './routes/social.js';
 
 const publicDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 
@@ -67,6 +68,7 @@ export function createApp() {
   api.use('/me', trackingRoutes);
   api.use('/admin', adminRoutes);
   api.use(catalogRoutes);
+  api.use(socialRoutes);
   api.use((req, res) => {
     throw new HttpError(404, 'No such API endpoint.', 'NOT_FOUND');
   });

@@ -1,8 +1,9 @@
 # DigShelf
 
 Track the movies, TV shows and video games you've watched or played, all in one place.
-Browse a catalog, open a rich page for any title, track progress, like, rate and keep a watchlist.
-Admins import titles from TMDB (movies and TV) and IGDB (games) from inside the site.
+Browse a catalog, open a rich page for any title, track progress, like, rate, review and keep a watchlist.
+Follow other members and see what they watch and play in a feed. Admins import titles from TMDB (movies and TV)
+and IGDB (games), group them into franchises and choose which shelves appear on each page.
 
 **Stack:** Node.js + Express 5 · PostgreSQL · plain HTML/CSS/JavaScript modules (no frontend framework, no build step).
 Only three dependencies: `express`, `pg`, `dotenv`.
@@ -71,16 +72,25 @@ server/
   migrations/         the database schema
   routes/
     auth.js           /api/auth      sign up, log in, log out, who am I
-    catalog.js        /api           home shelves, browse, item page, person page   (public)
-    tracking.js       /api/me        status, likes, ratings, watchlist, episodes   (logged in)
-    admin.js          /api/admin     import, edit, cast/crew, episodes, people     (admins)
+    catalog.js        /api           browse, item page, person page                 (public)
+    social.js         /api           search, profiles, reviews, franchises, shelves (public reads)
+    tracking.js       /api/me        status, likes, ratings, favorites, episodes, reviews, feed, support (logged in)
+    admin.js          /api/admin     import, edit, tags, shelves, franchises, users, support inbox, history (admins)
   services/
     catalog.js        reading the catalog (one shared "poster card" query)
     tracking.js       the tracking rules (see below)
     importer.js       import + refresh from TMDB/IGDB; never touches personal data
     bulk-import.js    imports a whole list (Popular, Top rated…) in the background
     auto-refresh.js   keeps ongoing shows and upcoming titles fresh
-    sources/          tmdb.js, igdb.js: turn each API's answer into one common shape
+    activity.js       the activity log behind the feed (kept in step with every change)
+    social.js         profiles, follows, reviews, feed
+    shelves.js        tags + the admin-configurable shelves of each page
+    franchises.js     franchises with parents (the MCU inside Marvel)
+    search.js         site-wide search
+    support.js        member ↔ team messages
+    import-log.js     the import history
+    people.js         fills in bio, nationality and awards in the background
+    sources/          tmdb.js, igdb.js, wikidata.js: turn each API's answer into one common shape
 public/
   index.html          the single page shell (top bar, footer)
   css/app.css         all styles, organized in numbered sections
@@ -107,6 +117,10 @@ updated in place (matched by season + episode number), so nobody's progress is e
   so a finished show becomes "in progress" again when a new episode airs.
 - You can like or rate only after starting something. Going back to *not started* removes your like and rating.
 - Ratings are 0–100. Clicking an emoji saves the middle of its range (🤩 95, 😍 82, 😊 67, 😐 50, 😕 30, 😡 10).
+- Titles that aren't out yet can't be rated or reviewed; that opens on release day.
+- Episodes you've watched can be rated 1–10. Up to 5 favorites per type show on your profile.
+- "New" (released in the last 60 days) and "Soon" badges come from the release date by themselves.
+- Nationality is "country of citizenship" from Wikidata — not the birthplace — and awards/nominations are counted there too.
 - Every change returns fresh data from the server, and the page re-draws from that ("the server is the truth").
 
 ### Security in short
@@ -123,9 +137,10 @@ updated in place (matched by season + episode number), so nobody's progress is e
 
 ## Status
 
-**Built:** everything in the brief's "already built" list, plus the "next up" items: online import from TMDB/IGDB,
-the editor's Episodes section, your rating and status on hovering any poster card, and automatic updates.
-Also built: an admin **Edit items** search page and a simple **Profile** page with totals.
+**Built:** catalog import (single and bulk) from TMDB/IGDB, item pages, tracking, ratings, watchlist, automatic updates;
+public profiles with stats (time per type), favorites and tabs; follows, reviews and a feed; site-wide search;
+franchises; tags and admin-chosen shelves for Home / Movies / TV Shows / Games; episode ratings 1–10;
+richer people pages; admin user management, support messages and import history.
 
 **Not built (decided against for now):** a **Delete item** button. Deleting a title also deletes everyone's progress,
 likes and ratings for it, so it needs a decision first.
@@ -134,5 +149,4 @@ likes and ratings for it, so it needs a decision first.
 - IGDB has no people credits, so imported games bring their studio and time-to-beat; admins add the game director from the editor.
 - TV "Specials" (season 0) are skipped on import, to keep progress counts meaningful.
 - Refreshing a title from its source replaces admin edits to its details (manually added cast/crew are kept).
-
-**Roadmap:** see the brief (Discover / Track / Social / Admin / Polish).
+- Profiles are public (except the watchlist). There is no private-profile option yet.

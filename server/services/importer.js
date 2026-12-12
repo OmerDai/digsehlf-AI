@@ -118,16 +118,22 @@ async function save({ source, sourceId, data }) {
     const personIds = new Map();
     for (const p of uniquePeople(data)) {
       const row = await db.one(
-        `INSERT INTO people (name, photo_url, birthday, country, source, source_id, details_fetched_at)
-         VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $7 THEN now() END)
+        `INSERT INTO people (name, photo_url, birthday, deathday, place_of_birth, biography, known_for, wikidata_id,
+                             source, source_id, details_fetched_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, CASE WHEN $11 THEN now() END)
          ON CONFLICT (source, source_id) WHERE source_id IS NOT NULL DO UPDATE SET
            name = EXCLUDED.name,
            photo_url = coalesce(EXCLUDED.photo_url, people.photo_url),
            birthday = coalesce(EXCLUDED.birthday, people.birthday),
-           country = coalesce(EXCLUDED.country, people.country),
+           deathday = coalesce(EXCLUDED.deathday, people.deathday),
+           place_of_birth = coalesce(EXCLUDED.place_of_birth, people.place_of_birth),
+           biography = coalesce(EXCLUDED.biography, people.biography),
+           known_for = coalesce(EXCLUDED.known_for, people.known_for),
+           wikidata_id = coalesce(EXCLUDED.wikidata_id, people.wikidata_id),
            details_fetched_at = coalesce(EXCLUDED.details_fetched_at, people.details_fetched_at)
          RETURNING id`,
-        [p.name, p.photoUrl, p.birthday ?? null, p.country ?? null, source, p.sourceId, Boolean(p.detailsFetched)],
+        [p.name, p.photoUrl, p.birthday ?? null, p.deathday ?? null, p.placeOfBirth ?? null, p.biography ?? null,
+          p.knownFor ?? null, p.wikidataId ?? null, source, p.sourceId, Boolean(p.detailsFetched)],
       );
       personIds.set(p.sourceId, row.id);
     }

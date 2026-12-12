@@ -44,7 +44,8 @@ async function igdb(endpoint, body) {
   return fetchJson(`${API}/${endpoint}`, { method: 'POST', headers, body }, 'IGDB');
 }
 
-const cover = (c, size = 't_cover_big') => (c?.image_id ? `https://images.igdb.com/igdb/image/upload/${size}/${c.image_id}.jpg` : null);
+// t_cover_big_2x is 528×748 — sharp on big and high-density screens.
+const cover = (c, size = 't_cover_big_2x') => (c?.image_id ? `https://images.igdb.com/igdb/image/upload/${size}/${c.image_id}.jpg` : null);
 
 // IGDB queries are written in "Apicalypse"; quotes in user text must be escaped.
 const quote = (s) => `"${String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;

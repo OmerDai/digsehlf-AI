@@ -3,6 +3,7 @@
 //
 // Runs inside the web server every AUTO_REFRESH_HOURS hours. It can also be
 // run on a schedule by your host with `npm run refresh`.
+import { logImport } from './import-log.js';
 import { config } from '../config.js';
 import { many, one, pool, run } from '../db.js';
 import { refreshItem, sourceStatus } from './importer.js';
@@ -29,7 +30,7 @@ export async function findStaleItems(limit = BATCH) {
   );
 }
 
-export async function refreshStaleItems({ log = console.log } = {}) {
+export async function refreshStaleItems({ log = console.log, record = false } = {}) {
   // Several server instances? Only one of them does the work.
   const client = await pool.connect();
   try {
@@ -54,6 +55,7 @@ export async function refreshStaleItems({ log = console.log } = {}) {
          ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
         [JSON.stringify(summary)],
       );
+      if (record && items.length) await logImport({ action: 'auto_refresh', details: summary });
       if (items.length) log(`Auto-refresh: refreshed ${refreshed}/${items.length} titles, ${newEpisodes} new episodes.`);
       return summary;
     } finally {
@@ -71,7 +73,7 @@ export async function lastAutoRefresh() {
 
 export function startAutoRefresh() {
   if (!config.autoRefreshHours) return;
-  const tick = () => refreshStaleItems().catch((error) => console.error('Auto-refresh failed:', error));
+  const tick = () => refreshStaleItems({ record: true }).catch((error) => console.error('Auto-refresh failed:', error));
   setTimeout(tick, 60_000).unref();
   setInterval(tick, config.autoRefreshHours * 60 * 60 * 1000).unref();
 }

@@ -51,3 +51,12 @@ export function ratingLevel(score) {
   if (score === null || score === undefined) return null;
   return RATING_LEVELS.find((l) => score >= l.min && score <= l.max) ?? null;
 }
+
+/** Long totals: 4000 → "2d 18h", 130 → "2h 10m". */
+export function formatTotalTime(minutes) {
+  if (!minutes) return '0m';
+  if (minutes < 60 * 24) return formatRuntime(minutes);
+  const days = Math.floor(minutes / 1440);
+  const hours = Math.round((minutes % 1440) / 60);
+  return hours ? `${days}d ${hours}h` : `${days}d`;
+}

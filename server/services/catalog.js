@@ -2,6 +2,7 @@
 // Everything here reads from DigShelf's own database — never from TMDB/IGDB.
 import { many, one } from '../db.js';
 import { notFound } from '../lib/errors.js';
+import { enrichInBackground, needsEnrichment } from './people.js';
 import { deriveShowStatus } from './tracking.js';
 
 // "Available" episodes are the ones that have aired (or have no date).
@@ -17,8 +18,13 @@ SELECT i.id, i.type, i.title, i.poster_url, i.release_date, i.runtime_minutes, i
        ui.status AS stored_status, ui.liked, ui.rating, ui.in_watchlist, ui.watchlist_added_at,
        pr.watched_count, pr.watched_minutes,
        nx.id AS next_id, nx.season_number AS next_season, nx.episode_number AS next_episode,
-       nx.title AS next_title, nx.air_date AS next_air_date
+       nx.title AS next_title, nx.air_date AS next_air_date,
+       tg.names AS tags, ui.favorite_at
   FROM items i
+  LEFT JOIN LATERAL (
+       SELECT array_agg(t.name ORDER BY t.name) AS names
+         FROM item_tags it JOIN tags t ON t.id = it.tag_id WHERE it.item_id = i.id
+  ) tg ON true
   LEFT JOIN LATERAL (
        SELECT string_agg(p.name, ', ' ORDER BY c.sort_order, p.name) AS names
          FROM credits c JOIN people p ON p.id = c.person_id
@@ -54,6 +60,20 @@ export const SORTS = {
   added: 'i.created_at DESC, i.id DESC',
 };
 
+// A title counts as "new" for this many days after release.
+export const NEW_FOR_DAYS = 60;
+
+const today = () => new Date().toISOString().slice(0, 10);
+
+/** "new" shortly after release, "soon" before it, otherwise nothing. */
+export function badgeFor(releaseDate) {
+  if (!releaseDate) return null;
+  const now = today();
+  if (releaseDate > now) return 'soon';
+  const days = (Date.parse(now) - Date.parse(releaseDate)) / 86_400_000;
+  return days <= NEW_FOR_DAYS ? 'new' : null;
+}
+
 /** Turn a database row from CARD_SQL into the JSON a poster card needs. */
 function toCard(row, userId) {
   const card = {
@@ -65,6 +85,8 @@ function toCard(row, userId) {
     runtimeMinutes: row.runtime_minutes,
     keyPeople: row.key_people || null, // director / creator / game director
     studio: row.studio,
+    tags: row.tags || [],
+    badge: badgeFor(row.release_date),
   };
   if (row.type === 'show') {
     card.seasonCount = row.season_count ?? 0;
@@ -81,6 +103,7 @@ function toCard(row, userId) {
       rating: row.rating ?? null,
       inWatchlist: Boolean(row.in_watchlist),
       watchlistAddedAt: row.watchlist_added_at,
+      favorite: Boolean(row.favorite_at),
     };
     if (row.type === 'show') {
       card.me.watchedCount = row.watched_count ?? 0;
@@ -99,8 +122,9 @@ function toCard(row, userId) {
  * @param where   extra SQL condition using $2, $3, … (never user text!)
  * @param params  values for those placeholders
  */
-export async function listCards({ userId = null, where = 'TRUE', params = [], sort = 'release', limit = 60, offset = 0 } = {}) {
-  const orderBy = SORTS[sort] || SORTS.release;
+export async function listCards({ userId = null, where = 'TRUE', params = [], sort = 'release', orderBy = null, limit = 60, offset = 0 } = {}) {
+  // orderBy is raw SQL from our own code (never user text); sort is a key of SORTS.
+  orderBy ||= SORTS[sort] || SORTS.release;
   const safeLimit = Math.min(Math.max(Number(limit) || 60, 1), 200);
   const safeOffset = Math.max(Number(offset) || 0, 0);
   const rows = await many(
@@ -179,8 +203,11 @@ export async function getItemDetail(itemId) {
 }
 
 export async function getPerson(personId, userId) {
-  const person = await one('SELECT id, name, photo_url, birthday, country, source FROM people WHERE id = $1', [personId]);
+  const person = await one('SELECT * FROM people WHERE id = $1', [personId]);
   if (!person) throw notFound('Person not found.');
+  // Missing bio / nationality / awards? Fetch them in the background; the page asks again shortly.
+  const updating = needsEnrichment(person);
+  if (updating) enrichInBackground(person.id);
 
   const credits = await many('SELECT item_id, kind, character, role FROM credits WHERE person_id = $1', [personId]);
   const itemIds = [...new Set(credits.map((c) => c.item_id))];
@@ -205,9 +232,17 @@ export async function getPerson(personId, userId) {
       name: person.name,
       photoUrl: person.photo_url,
       birthday: person.birthday,
-      country: person.country,
+      deathday: person.deathday,
+      placeOfBirth: person.place_of_birth,
+      nationality: person.country,
+      biography: person.biography,
+      knownFor: person.known_for,
+      awardsWon: person.awards_won,
+      awardNominations: person.award_nominations,
       source: person.source,
+      wikidataId: person.wikidata_id,
     },
     works,
+    updating,
   };
 }
