@@ -73,7 +73,9 @@ export function createApp() {
   app.use('/api', api);
 
   // ── Frontend ── (one HTML page; the browser-side router shows the right screen)
-  app.use(express.static(publicDir, { index: false, maxAge: '1h' }));
+  // "no-cache" means: the browser may keep a copy but must check with us first
+  // (a quick "not modified" answer), so a new deploy shows up on the next page load.
+  app.use(express.static(publicDir, { index: false, cacheControl: false, setHeaders: (res) => res.set('Cache-Control', 'no-cache') }));
   app.get(/^\/(?!api\/).*/, (req, res) => {
     res.set('Cache-Control', 'no-cache');
     res.sendFile(path.join(publicDir, 'index.html'));
