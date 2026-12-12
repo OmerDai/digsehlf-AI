@@ -1,0 +1,95 @@
+// The logged-in user's own data. Every route here requires a session, and
+// always uses req.user.id (mounted at /api/me) — users can only ever change their own data.
+import { Router } from 'express';
+import { requireUser } from '../auth.js';
+import { STATUSES } from '../lib/constants.js';
+import { boolean, idParam, integer, oneOf } from '../lib/validate.js';
+import { one } from '../db.js';
+import { listCards } from '../services/catalog.js';
+import * as tracking from '../services/tracking.js';
+
+export const trackingRoutes = Router();
+trackingRoutes.use(requireUser);
+
+trackingRoutes.put('/items/:id/status', async (req, res) => {
+  const status = oneOf(req.body.status, 'Status', STATUSES);
+  res.json(await tracking.setStatus(req.user.id, idParam(req.params.id), status));
+});
+
+trackingRoutes.put('/items/:id/like', async (req, res) => {
+  res.json(await tracking.setLiked(req.user.id, idParam(req.params.id), boolean(req.body.liked, 'Liked')));
+});
+
+trackingRoutes.put('/items/:id/rating', async (req, res) => {
+  const rating = integer(req.body.rating, 'Rating', { required: true, min: 0, max: 100 });
+  res.json(await tracking.setRating(req.user.id, idParam(req.params.id), rating));
+});
+
+trackingRoutes.delete('/items/:id/rating', async (req, res) => {
+  res.json(await tracking.setRating(req.user.id, idParam(req.params.id), null));
+});
+
+trackingRoutes.put('/items/:id/watchlist', async (req, res) => {
+  res.json(await tracking.setWatchlist(req.user.id, idParam(req.params.id), boolean(req.body.inWatchlist, 'In watchlist')));
+});
+
+trackingRoutes.put('/episodes/:id/watched', async (req, res) => {
+  res.json(await tracking.setEpisodeWatched(req.user.id, idParam(req.params.id, 'Episode'), boolean(req.body.watched, 'Watched')));
+});
+
+trackingRoutes.put('/items/:id/episodes', async (req, res) => {
+  const watched = boolean(req.body.watched, 'Watched');
+  const season = integer(req.body.season, 'Season', { min: 1, max: 1000 });
+  res.json(await tracking.setAllEpisodesWatched(req.user.id, idParam(req.params.id), watched, season));
+});
+
+// The private watchlist, plus "Up next": every show the user has started but not finished.
+trackingRoutes.get('/watchlist', async (req, res) => {
+  const userId = req.user.id;
+  const [items, startedShows] = await Promise.all([
+    listCards({ userId, where: 'ui.in_watchlist', sort: 'added', limit: 200 }),
+    listCards({
+      userId,
+      where: `i.type = 'show' AND EXISTS (SELECT 1 FROM user_episodes ue JOIN episodes e ON e.id = ue.episode_id
+                                           WHERE ue.user_id = $1 AND e.item_id = i.id)`,
+      sort: 'added',
+      limit: 50,
+    }),
+  ]);
+  const upNext = startedShows
+    .filter((s) => s.me.status === 'in_progress')
+    .sort((a, b) => (a.me.nextEpisode ? 0 : 1) - (b.me.nextEpisode ? 0 : 1));
+  res.json({ items, upNext });
+});
+
+// A small profile summary with a few totals.
+trackingRoutes.get('/profile', async (req, res) => {
+  const userId = req.user.id;
+  const stats = await one(
+    `SELECT u.username, u.role, u.created_at AS joined,
+       (SELECT count(*) FROM user_items ui JOIN items i ON i.id = ui.item_id
+         WHERE ui.user_id = $1 AND i.type = 'movie' AND ui.status = 'completed') AS movies_watched,
+       (SELECT count(*) FROM user_items ui JOIN items i ON i.id = ui.item_id
+         WHERE ui.user_id = $1 AND i.type = 'game' AND ui.status = 'completed') AS games_completed,
+       (SELECT count(*) FROM user_episodes WHERE user_id = $1) AS episodes_watched,
+       (SELECT count(*) FROM user_items WHERE user_id = $1 AND rating IS NOT NULL) AS ratings,
+       (SELECT count(*) FROM user_items WHERE user_id = $1 AND liked) AS likes,
+       (SELECT coalesce(sum(i.runtime_minutes), 0) FROM user_items ui JOIN items i ON i.id = ui.item_id
+         WHERE ui.user_id = $1 AND i.type = 'movie' AND ui.status = 'completed')
+       + (SELECT coalesce(sum(coalesce(e.runtime_minutes, i.runtime_minutes, 0)), 0) FROM user_episodes ue
+           JOIN episodes e ON e.id = ue.episode_id JOIN items i ON i.id = e.item_id WHERE ue.user_id = $1) AS minutes_watched
+     FROM users u WHERE u.id = $1`,
+    [userId],
+  );
+  res.json({
+    username: stats.username,
+    role: stats.role,
+    joined: stats.joined.toISOString(),
+    moviesWatched: stats.movies_watched,
+    gamesCompleted: stats.games_completed,
+    episodesWatched: stats.episodes_watched,
+    ratings: stats.ratings,
+    likes: stats.likes,
+    minutesWatched: Number(stats.minutes_watched),
+  });
+});

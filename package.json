@@ -1,0 +1,25 @@
+{
+  "name": "digshelf",
+  "version": "1.0.0",
+  "description": "Track the movies, TV shows and video games you have watched or played.",
+  "main": "server/index.js",
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "node --watch server/index.js",
+    "migrate": "node server/migrate.js",
+    "refresh": "node scripts/refresh.js",
+    "make-admin": "node scripts/make-admin.js",
+    "test": "node --test --test-concurrency=1 tests/*.test.js"
+  },
+  "license": "UNLICENSED",
+  "dependencies": {
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "pg": "^8.23.1"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "private": true
+}

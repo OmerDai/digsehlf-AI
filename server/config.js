@@ -1,0 +1,33 @@
+// All settings come from environment variables (see .env.example).
+// Secrets (database password, API keys) only ever live on the server.
+import 'dotenv/config';
+
+function number(name, fallback) {
+  const value = Number(process.env[name]);
+  return Number.isFinite(value) && process.env[name] !== '' ? value : fallback;
+}
+
+export const config = {
+  port: number('PORT', 3000),
+  isProduction: process.env.NODE_ENV === 'production',
+  databaseUrl: process.env.DATABASE_URL,
+
+  sessionDays: number('SESSION_DAYS', 7),
+  // Comma-separated emails that become admins when they sign up or log in.
+  adminEmails: (process.env.ADMIN_EMAILS || '')
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean),
+
+  tmdbToken: process.env.TMDB_READ_TOKEN || '',
+  igdbClientId: process.env.IGDB_CLIENT_ID || '',
+  igdbClientSecret: process.env.IGDB_CLIENT_SECRET || '',
+
+  // How often to look for ongoing shows / upcoming titles to refresh. 0 turns it off.
+  autoRefreshHours: number('AUTO_REFRESH_HOURS', 6),
+};
+
+if (!config.databaseUrl) {
+  console.error('DATABASE_URL is not set. Copy .env.example to .env and fill it in.');
+  process.exit(1);
+}

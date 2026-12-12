@@ -1,0 +1,23 @@
+# Render Blueprint: https://render.com/docs/blueprint-spec
+# New → Blueprint → pick this repo. Render asks for the secret values below.
+services:
+  - type: web
+    name: digshelf
+    runtime: node
+    plan: free
+    buildCommand: npm ci --omit=dev
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL        # your cloud Postgres URL (e.g. Neon), ending in ?sslmode=require
+        sync: false
+      - key: TMDB_READ_TOKEN
+        sync: false
+      - key: IGDB_CLIENT_ID
+        sync: false
+      - key: IGDB_CLIENT_SECRET
+        sync: false
+      - key: ADMIN_EMAILS
+        sync: false

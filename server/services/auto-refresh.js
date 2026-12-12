@@ -1,0 +1,77 @@
+// Automatic updates: keeps ongoing shows and upcoming titles fresh so new
+// episodes and release dates appear on their own.
+//
+// Runs inside the web server every AUTO_REFRESH_HOURS hours. It can also be
+// run on a schedule by your host with `npm run refresh`.
+import { config } from '../config.js';
+import { many, one, pool, run } from '../db.js';
+import { refreshItem, sourceStatus } from './importer.js';
+
+const BATCH = 25;
+
+/** Titles worth re-checking: still-running shows, and anything recent or not out yet. */
+export async function findStaleItems(limit = BATCH) {
+  const sources = sourceStatus();
+  const enabled = Object.keys(sources).filter((s) => sources[s]);
+  if (!enabled.length) return [];
+  return many(
+    `SELECT id, title FROM items
+      WHERE source = ANY($1::text[]) AND source_id IS NOT NULL
+        AND (last_refreshed_at IS NULL OR last_refreshed_at < now() - interval '20 hours')
+        AND (
+              (type = 'show' AND coalesce(source_status, '') NOT IN ('Ended', 'Canceled'))
+           OR release_date IS NULL
+           OR release_date > current_date - 60
+        )
+      ORDER BY last_refreshed_at NULLS FIRST
+      LIMIT $2`,
+    [enabled, limit],
+  );
+}
+
+export async function refreshStaleItems({ log = console.log } = {}) {
+  // Several server instances? Only one of them does the work.
+  const client = await pool.connect();
+  try {
+    const { locked } = (await client.query('SELECT pg_try_advisory_lock(777001) AS locked')).rows[0];
+    if (!locked) return { skipped: true };
+    try {
+      const items = await findStaleItems();
+      let refreshed = 0;
+      let newEpisodes = 0;
+      for (const item of items) {
+        try {
+          const result = await refreshItem(item.id);
+          refreshed++;
+          newEpisodes += result.episodesAdded;
+        } catch (error) {
+          log(`Auto-refresh: could not refresh "${item.title}" (#${item.id}): ${error.message}`);
+        }
+      }
+      const summary = { checked: items.length, refreshed, newEpisodes, at: new Date().toISOString() };
+      await run(
+        `INSERT INTO app_meta (key, value) VALUES ('last_auto_refresh', $1)
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+        [JSON.stringify(summary)],
+      );
+      if (items.length) log(`Auto-refresh: refreshed ${refreshed}/${items.length} titles, ${newEpisodes} new episodes.`);
+      return summary;
+    } finally {
+      await client.query('SELECT pg_advisory_unlock(777001)');
+    }
+  } finally {
+    client.release();
+  }
+}
+
+export async function lastAutoRefresh() {
+  const row = await one(`SELECT value FROM app_meta WHERE key = 'last_auto_refresh'`);
+  return row ? JSON.parse(row.value) : null;
+}
+
+export function startAutoRefresh() {
+  if (!config.autoRefreshHours) return;
+  const tick = () => refreshStaleItems().catch((error) => console.error('Auto-refresh failed:', error));
+  setTimeout(tick, 60_000).unref();
+  setInterval(tick, config.autoRefreshHours * 60 * 60 * 1000).unref();
+}

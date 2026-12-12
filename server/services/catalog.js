@@ -1,0 +1,213 @@
+// Reading the catalog: poster cards, item pages and person pages.
+// Everything here reads from DigShelf's own database — never from TMDB/IGDB.
+import { many, one } from '../db.js';
+import { notFound } from '../lib/errors.js';
+import { deriveShowStatus } from './tracking.js';
+
+// "Available" episodes are the ones that have aired (or have no date).
+// Progress and "completed" are measured against these.
+const AIRED = '(e.air_date IS NULL OR e.air_date <= current_date)';
+
+// One query shape for every poster card on the site. $1 is the viewer's
+// user id (or null when logged out); extra filters use $2, $3, …
+const CARD_SQL = `
+SELECT i.id, i.type, i.title, i.poster_url, i.release_date, i.runtime_minutes, i.studio, i.created_at,
+       kp.names AS key_people,
+       ep.season_count, ep.episode_count, ep.aired_count, ep.aired_minutes,
+       ui.status AS stored_status, ui.liked, ui.rating, ui.in_watchlist, ui.watchlist_added_at,
+       pr.watched_count, pr.watched_minutes,
+       nx.id AS next_id, nx.season_number AS next_season, nx.episode_number AS next_episode,
+       nx.title AS next_title, nx.air_date AS next_air_date
+  FROM items i
+  LEFT JOIN LATERAL (
+       SELECT string_agg(p.name, ', ' ORDER BY c.sort_order, p.name) AS names
+         FROM credits c JOIN people p ON p.id = c.person_id
+        WHERE c.item_id = i.id AND c.kind = 'crew'
+          AND c.role = CASE i.type WHEN 'movie' THEN 'Director' WHEN 'show' THEN 'Creator' ELSE 'Game Director' END
+  ) kp ON true
+  LEFT JOIN LATERAL (
+       SELECT count(DISTINCT e.season_number)::int AS season_count,
+              count(*)::int AS episode_count,
+              count(*) FILTER (WHERE ${AIRED})::int AS aired_count,
+              coalesce(sum(coalesce(e.runtime_minutes, i.runtime_minutes, 0)) FILTER (WHERE ${AIRED}), 0)::int AS aired_minutes
+         FROM episodes e WHERE e.item_id = i.id
+  ) ep ON i.type = 'show'
+  LEFT JOIN user_items ui ON ui.item_id = i.id AND ui.user_id = $1::int
+  LEFT JOIN LATERAL (
+       SELECT count(*)::int AS watched_count,
+              coalesce(sum(coalesce(e.runtime_minutes, i.runtime_minutes, 0)), 0)::int AS watched_minutes,
+              max(e.season_number * 10000 + e.episode_number) AS furthest
+         FROM user_episodes ue JOIN episodes e ON e.id = ue.episode_id
+        WHERE ue.user_id = $1::int AND e.item_id = i.id
+  ) pr ON i.type = 'show' AND $1::int IS NOT NULL
+  LEFT JOIN LATERAL (
+       SELECT e.id, e.season_number, e.episode_number, e.title, e.air_date
+         FROM episodes e
+        WHERE e.item_id = i.id AND e.season_number * 10000 + e.episode_number > coalesce(pr.furthest, 0)
+        ORDER BY e.season_number, e.episode_number
+        LIMIT 1
+  ) nx ON i.type = 'show' AND $1::int IS NOT NULL`;
+
+export const SORTS = {
+  release: 'i.release_date DESC NULLS LAST, i.title',
+  title: 'lower(i.title), i.release_date',
+  added: 'i.created_at DESC, i.id DESC',
+};
+
+/** Turn a database row from CARD_SQL into the JSON a poster card needs. */
+function toCard(row, userId) {
+  const card = {
+    id: row.id,
+    type: row.type,
+    title: row.title,
+    posterUrl: row.poster_url,
+    releaseDate: row.release_date,
+    runtimeMinutes: row.runtime_minutes,
+    keyPeople: row.key_people || null, // director / creator / game director
+    studio: row.studio,
+  };
+  if (row.type === 'show') {
+    card.seasonCount = row.season_count ?? 0;
+    card.episodeCount = row.episode_count ?? 0;
+  }
+  if (userId) {
+    const status =
+      row.type === 'show'
+        ? deriveShowStatus(row.watched_count ?? 0, row.aired_count ?? 0)
+        : row.stored_status || 'not_started';
+    card.me = {
+      status,
+      liked: Boolean(row.liked),
+      rating: row.rating ?? null,
+      inWatchlist: Boolean(row.in_watchlist),
+      watchlistAddedAt: row.watchlist_added_at,
+    };
+    if (row.type === 'show') {
+      card.me.watchedCount = row.watched_count ?? 0;
+      card.me.airedCount = row.aired_count ?? 0;
+      card.me.remainingMinutes = Math.max(0, (row.aired_minutes ?? 0) - (row.watched_minutes ?? 0));
+      card.me.nextEpisode = row.next_id
+        ? { id: row.next_id, season: row.next_season, episode: row.next_episode, title: row.next_title, airDate: row.next_air_date }
+        : null;
+    }
+  }
+  return card;
+}
+
+/**
+ * List poster cards.
+ * @param where   extra SQL condition using $2, $3, … (never user text!)
+ * @param params  values for those placeholders
+ */
+export async function listCards({ userId = null, where = 'TRUE', params = [], sort = 'release', limit = 60, offset = 0 } = {}) {
+  const orderBy = SORTS[sort] || SORTS.release;
+  const safeLimit = Math.min(Math.max(Number(limit) || 60, 1), 200);
+  const safeOffset = Math.max(Number(offset) || 0, 0);
+  const rows = await many(
+    `${CARD_SQL} WHERE ${where} ORDER BY ${orderBy} LIMIT ${safeLimit} OFFSET ${safeOffset}`,
+    [userId, ...params],
+  );
+  return rows.map((row) => toCard(row, userId));
+}
+
+export async function countItems(type) {
+  const row = await one('SELECT count(*) AS n FROM items WHERE type = $1', [type]);
+  return row.n;
+}
+
+/** Everything an item page needs (except the viewer's tracking, see tracking.js). */
+export async function getItemDetail(itemId) {
+  const item = await one('SELECT * FROM items WHERE id = $1', [itemId]);
+  if (!item) throw notFound('Item not found.');
+
+  const credits = await many(
+    `SELECT c.id AS credit_id, c.kind, c.character, c.role, c.source, p.id AS person_id, p.name, p.photo_url
+       FROM credits c JOIN people p ON p.id = c.person_id
+      WHERE c.item_id = $1
+      ORDER BY c.sort_order, c.id`,
+    [itemId],
+  );
+  const toCredit = (c) => ({
+    creditId: c.credit_id,
+    personId: c.person_id,
+    name: c.name,
+    photoUrl: c.photo_url,
+    character: c.character || null,
+    role: c.role || null,
+    source: c.source,
+  });
+
+  const episodes =
+    item.type === 'show'
+      ? (
+          await many(
+            `SELECT id, season_number, episode_number, title, runtime_minutes, air_date
+               FROM episodes WHERE item_id = $1 ORDER BY season_number, episode_number`,
+            [itemId],
+          )
+        ).map((e) => ({
+          id: e.id,
+          season: e.season_number,
+          episode: e.episode_number,
+          title: e.title,
+          runtimeMinutes: e.runtime_minutes ?? item.runtime_minutes,
+          airDate: e.air_date,
+        }))
+      : undefined;
+
+  return {
+    item: {
+      id: item.id,
+      type: item.type,
+      title: item.title,
+      releaseDate: item.release_date,
+      runtimeMinutes: item.runtime_minutes,
+      description: item.description,
+      posterUrl: item.poster_url,
+      studio: item.studio,
+      source: item.source,
+      sourceId: item.source_id,
+      sourceUrl: item.source_url,
+      sourceStatus: item.source_status,
+      lastRefreshedAt: item.last_refreshed_at,
+      updatedAt: item.updated_at,
+    },
+    cast: credits.filter((c) => c.kind === 'cast').map(toCredit),
+    crew: credits.filter((c) => c.kind === 'crew').map(toCredit),
+    episodes,
+  };
+}
+
+export async function getPerson(personId, userId) {
+  const person = await one('SELECT id, name, photo_url, birthday, country, source FROM people WHERE id = $1', [personId]);
+  if (!person) throw notFound('Person not found.');
+
+  const credits = await many('SELECT item_id, kind, character, role FROM credits WHERE person_id = $1', [personId]);
+  const itemIds = [...new Set(credits.map((c) => c.item_id))];
+  const cards = itemIds.length
+    ? await listCards({ userId, where: 'i.id = ANY($2::int[])', params: [itemIds], limit: 200 })
+    : [];
+
+  // One card per title, with every role this person had on it.
+  const works = cards.map((card) => {
+    const mine = credits.filter((c) => c.item_id === card.id);
+    return {
+      ...card,
+      characters: mine.filter((c) => c.kind === 'cast' && c.character).map((c) => c.character),
+      roles: mine.filter((c) => c.kind === 'crew').map((c) => c.role),
+      inCast: mine.some((c) => c.kind === 'cast'),
+    };
+  });
+
+  return {
+    person: {
+      id: person.id,
+      name: person.name,
+      photoUrl: person.photo_url,
+      birthday: person.birthday,
+      country: person.country,
+      source: person.source,
+    },
+    works,
+  };
+}

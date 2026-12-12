@@ -1,0 +1,127 @@
+// TMDB (The Movie Database) client for movies and TV shows.
+// Docs: https://developer.themoviedb.org/reference
+//
+// Every function returns DigShelf's own "normalized" shape, so the importer
+// does not need to know anything about TMDB:
+//   { item: {...}, cast: [{ person, character }], crew: [{ person, role }], episodes: [...] }
+import { config } from '../../config.js';
+import { HttpError } from '../../lib/errors.js';
+import { countryFromPlace, fetchJson, mapLimit } from './http.js';
+
+const API = 'https://api.themoviedb.org/3';
+const IMAGES = 'https://image.tmdb.org/t/p';
+const MAX_CAST = 20;
+
+export const isConfigured = () => Boolean(config.tmdbToken);
+
+const image = (path, size = 'w500') => (path ? `${IMAGES}/${size}${path}` : null);
+
+async function tmdb(path, params = {}) {
+  if (!isConfigured()) {
+    throw new HttpError(503, 'TMDB is not set up on this server (TMDB_READ_TOKEN is missing).', 'SOURCE_NOT_CONFIGURED');
+  }
+  const url = new URL(API + path);
+  for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
+  return fetchJson(url, { headers: { Authorization: `Bearer ${config.tmdbToken}`, Accept: 'application/json' } }, 'TMDB');
+}
+
+// TMDB job names → DigShelf crew roles (anything else is skipped).
+const MOVIE_JOBS = {
+  Director: 'Director',
+  Screenplay: 'Writer',
+  Writer: 'Writer',
+  Producer: 'Producer',
+  'Original Music Composer': 'Composer',
+  'Director of Photography': 'Cinematographer',
+  Editor: 'Editor',
+};
+const SHOW_JOBS = { 'Original Music Composer': 'Composer' };
+
+const person = (p) => ({ sourceId: String(p.id), name: p.name, photoUrl: image(p.profile_path, 'w185') });
+
+export async function search(type, query) {
+  const kind = type === 'movie' ? 'movie' : 'tv';
+  const data = await tmdb(`/search/${kind}`, { query, include_adult: 'false' });
+  return (data.results || []).slice(0, 20).map((r) => ({
+    sourceId: String(r.id),
+    title: r.title ?? r.name,
+    year: (r.release_date || r.first_air_date || '').slice(0, 4) || null,
+    posterUrl: image(r.poster_path, 'w342'),
+    overview: r.overview || '',
+  }));
+}
+
+export async function fetchMovie(id) {
+  const m = await tmdb(`/movie/${encodeURIComponent(id)}`, { append_to_response: 'credits' });
+  const today = new Date().toISOString().slice(0, 10);
+  return {
+    item: {
+      type: 'movie',
+      title: m.title,
+      releaseDate: m.release_date || null,
+      runtimeMinutes: m.runtime || null,
+      description: m.overview || '',
+      posterUrl: image(m.poster_path),
+      studio: null,
+      sourceUrl: `https://www.themoviedb.org/movie/${m.id}`,
+      sourceStatus: m.status || (m.release_date && m.release_date <= today ? 'Released' : 'Upcoming'),
+    },
+    cast: (m.credits?.cast || []).slice(0, MAX_CAST).map((c) => ({ person: person(c), character: c.character || '' })),
+    crew: (m.credits?.crew || [])
+      .filter((c) => MOVIE_JOBS[c.job])
+      .slice(0, 25)
+      .map((c) => ({ person: person(c), role: MOVIE_JOBS[c.job] })),
+    episodes: [],
+  };
+}
+
+export async function fetchShow(id) {
+  const s = await tmdb(`/tv/${encodeURIComponent(id)}`, { append_to_response: 'aggregate_credits' });
+
+  const seasonNumbers = (s.seasons || []).map((x) => x.season_number).filter((n) => n >= 1); // skip "Specials"
+  const seasons = await mapLimit(seasonNumbers, 3, (n) => tmdb(`/tv/${encodeURIComponent(id)}/season/${n}`));
+  const episodes = seasons.flatMap((season) =>
+    (season.episodes || []).map((e) => ({
+      season: e.season_number,
+      episode: e.episode_number,
+      title: e.name || `Episode ${e.episode_number}`,
+      runtimeMinutes: e.runtime || null,
+      airDate: e.air_date || null,
+    })),
+  );
+
+  const crew = (s.created_by || []).map((c) => ({ person: person(c), role: 'Creator' }));
+  for (const c of s.aggregate_credits?.crew || []) {
+    for (const job of c.jobs || []) if (SHOW_JOBS[job.job]) crew.push({ person: person(c), role: SHOW_JOBS[job.job] });
+  }
+
+  return {
+    item: {
+      type: 'show',
+      title: s.name,
+      releaseDate: s.first_air_date || null,
+      runtimeMinutes: s.episode_run_time?.[0] || null,
+      description: s.overview || '',
+      posterUrl: image(s.poster_path),
+      studio: null,
+      sourceUrl: `https://www.themoviedb.org/tv/${s.id}`,
+      sourceStatus: s.status || null,
+    },
+    cast: (s.aggregate_credits?.cast || []).slice(0, MAX_CAST).map((c) => ({
+      person: person(c),
+      character: (c.roles || []).map((r) => r.character).filter(Boolean).join(' / '),
+    })),
+    crew: crew.slice(0, 15),
+    episodes,
+  };
+}
+
+/** Birthday and country for a person (one extra request per person). */
+export async function fetchPersonDetails(sourceId) {
+  const p = await tmdb(`/person/${encodeURIComponent(sourceId)}`);
+  return {
+    birthday: p.birthday || null,
+    country: countryFromPlace(p.place_of_birth),
+    photoUrl: image(p.profile_path, 'w185'),
+  };
+}

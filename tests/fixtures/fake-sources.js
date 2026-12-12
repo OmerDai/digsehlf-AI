@@ -1,0 +1,117 @@
+// A stand-in for TMDB and IGDB used by the tests (and the local demo):
+// replaces global fetch and answers with small, made-up responses shaped like
+// the real APIs. All titles and people here are fictional.
+
+const tmdbMovie = {
+  id: 9001,
+  title: 'The Long Orbit',
+  release_date: '2021-03-12',
+  runtime: 128,
+  overview: 'A salvage pilot drifts past the edge of the charted lanes and finds a station that should not exist.',
+  poster_path: '/long-orbit.jpg',
+  status: 'Released',
+  credits: {
+    cast: [
+      { id: 501, name: 'Mara Quill', character: 'Captain Ines Varo', profile_path: '/mara.jpg' },
+      { id: 502, name: 'Tobias Rennick', character: 'Halden', profile_path: null },
+    ],
+    crew: [
+      { id: 601, name: 'Sefa Lindqvist', job: 'Director', profile_path: '/sefa.jpg' },
+      { id: 601, name: 'Sefa Lindqvist', job: 'Screenplay', profile_path: '/sefa.jpg' },
+      { id: 602, name: 'Oren Malik', job: 'Original Music Composer', profile_path: null },
+      { id: 603, name: 'Someone Else', job: 'Gaffer', profile_path: null },
+    ],
+  },
+};
+
+let showEpisodesInSeason2 = 3; // tests bump this to simulate new episodes airing
+
+const tmdbShow = () => ({
+  id: 7001,
+  name: 'Harbor Lights',
+  first_air_date: '2022-09-01',
+  episode_run_time: [45],
+  overview: 'A lighthouse keeper and a harbor detective untangle the secrets of a fishing town.',
+  poster_path: '/harbor.jpg',
+  status: 'Returning Series',
+  created_by: [{ id: 701, name: 'Ada Brightwater', profile_path: '/ada.jpg' }],
+  seasons: [{ season_number: 0 }, { season_number: 1 }, { season_number: 2 }],
+  aggregate_credits: {
+    cast: [
+      { id: 501, name: 'Mara Quill', profile_path: '/mara.jpg', roles: [{ character: 'Detective June Arlo' }] },
+      { id: 702, name: 'Linus Okafor', profile_path: null, roles: [{ character: 'Keeper Tom' }, { character: 'Young Tom' }] },
+    ],
+    crew: [{ id: 602, name: 'Oren Malik', profile_path: null, jobs: [{ job: 'Original Music Composer' }] }],
+  },
+});
+
+const season = (n, count) => ({
+  episodes: Array.from({ length: count }, (_, i) => ({
+    season_number: n,
+    episode_number: i + 1,
+    name: `${n === 1 ? 'Tide' : 'Storm'} ${i + 1}`,
+    runtime: 44 + i,
+    air_date: `202${n + 1}-0${i + 1}-15`,
+  })),
+});
+
+const people = {
+  501: { birthday: '1984-06-02', place_of_birth: 'Porto, Portugal', profile_path: '/mara.jpg' },
+  502: { birthday: null, place_of_birth: null, profile_path: null },
+  601: { birthday: '1975-01-20', place_of_birth: 'Gothenburg, Sweden', profile_path: '/sefa.jpg' },
+  602: { birthday: '1990-11-11', place_of_birth: 'Lagos, Nigeria', profile_path: null },
+  701: { birthday: '1980-02-29', place_of_birth: 'Halifax, Nova Scotia, Canada', profile_path: '/ada.jpg' },
+  702: { birthday: '1995-07-07', place_of_birth: 'Leeds, England, UK', profile_path: null },
+};
+
+const igdbGame = {
+  id: 3301,
+  name: 'Ember Vale',
+  summary: 'Rebuild a valley village after the volcano wakes up.',
+  first_release_date: 1667433600, // 2022-11-03
+  url: 'https://www.igdb.com/games/ember-vale',
+  cover: { image_id: 'co_ember' },
+  involved_companies: [
+    { developer: true, company: { name: 'Lanternfish Studio' } },
+    { developer: false, company: { name: 'Big Publisher' } },
+  ],
+};
+
+const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+
+export const calls = [];
+
+export function installFakeSources() {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (input, options = {}) => {
+    const url = new URL(typeof input === 'string' ? input : input.toString());
+    calls.push(url.toString());
+    if (url.host === 'api.themoviedb.org') {
+      const p = url.pathname.replace('/3', '');
+      if (p === '/search/movie') return json({ results: [{ id: 9001, title: 'The Long Orbit', release_date: '2021-03-12', poster_path: '/long-orbit.jpg' }, { id: 9002, title: 'The Long Orbit II', release_date: '2027-01-01', poster_path: null }] });
+      if (p === '/search/tv') return json({ results: [{ id: 7001, name: 'Harbor Lights', first_air_date: '2022-09-01', poster_path: '/harbor.jpg' }] });
+      if (p === '/movie/9001') return json(tmdbMovie);
+      if (p === '/tv/7001') return json(tmdbShow());
+      if (p === '/tv/7001/season/1') return json(season(1, 4));
+      if (p === '/tv/7001/season/2') return json(season(2, showEpisodesInSeason2));
+      const person = p.match(/^\/person\/(\d+)$/);
+      if (person && people[person[1]]) return json(people[person[1]]);
+      return json({ status_message: 'not found' }, 404);
+    }
+    if (url.host === 'id.twitch.tv') return json({ access_token: 'fake-token', expires_in: 3600 });
+    if (url.host === 'api.igdb.com') {
+      const body = String(options.body || '');
+      if (url.pathname.endsWith('/games') && body.startsWith('search')) {
+        return json([{ id: 3301, name: 'Ember Vale', first_release_date: 1667433600, cover: { image_id: 'co_ember' } }]);
+      }
+      if (url.pathname.endsWith('/games')) return json(body.includes('where id = 3301') ? [igdbGame] : []);
+      if (url.pathname.endsWith('/game_time_to_beats')) return json([{ normally: 30 * 3600 }]);
+    }
+    if (realFetch) return realFetch(input, options);
+    throw new Error(`Unexpected fetch: ${url}`);
+  };
+}
+
+export function airMoreEpisodes(count) {
+  showEpisodesInSeason2 = count;
+}
