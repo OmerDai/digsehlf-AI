@@ -56,6 +56,7 @@ export async function adminDashboard() {
       'div',
       { class: 'admin-grid' },
       section('/admin/import', 'download', 'Import a title', 'Search TMDB and IGDB and add movies, shows and games in one click.'),
+      section('/admin/bulk-import', 'list', 'Bulk import', 'Add hundreds at once from lists like Popular, Top rated or Upcoming.'),
       section('/admin/items', 'edit', 'Edit items', 'Find any title to fix details, cast, crew and episodes.'),
       section('/admin/new-item', 'plus', 'Add manually', "For titles the online sources don't have."),
       section('/admin/new-person', 'user', 'Add a person', 'Add someone to credit in a cast or crew.'),

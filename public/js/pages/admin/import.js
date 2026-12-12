@@ -93,7 +93,7 @@ export async function adminImport({ query }) {
     });
   }
 
-  const form = h('form', { class: 'import-form glass' }, typePills, h('div', { class: 'import-search' }, h('label', { class: 'search-field' }, icon('search'), input), submit), h('div', { class: 'import-foot' }, hint, h('a', { href: '/admin/new-item' }, 'Not there? Add it manually')));
+  const form = h('form', { class: 'import-form glass' }, typePills, h('div', { class: 'import-search' }, h('label', { class: 'search-field' }, icon('search'), input), submit), h('div', { class: 'import-foot' }, hint, h('span', { class: 'import-links' }, h('a', { href: '/admin/bulk-import' }, 'Import many at once'), h('a', { href: '/admin/new-item' }, 'Not there? Add it manually'))));
   form.addEventListener('submit', (e) => {
     e.preventDefault();
     search();

@@ -130,3 +130,36 @@ export async function fetchPersonDetails(sourceId) {
     photoUrl: image(p.profile_path, 'w185'),
   };
 }
+
+// Ready-made lists for bulk import (TMDB returns 20 titles per page).
+export const LISTS = {
+  movie: {
+    popular: { label: 'Popular', path: '/movie/popular' },
+    top_rated: { label: 'Top rated', path: '/movie/top_rated' },
+    trending: { label: 'Trending this week', path: '/trending/movie/week' },
+    now_playing: { label: 'Now in cinemas', path: '/movie/now_playing' },
+    upcoming: { label: 'Upcoming', path: '/movie/upcoming' },
+  },
+  show: {
+    popular: { label: 'Popular', path: '/tv/popular' },
+    top_rated: { label: 'Top rated', path: '/tv/top_rated' },
+    trending: { label: 'Trending this week', path: '/trending/tv/week' },
+    on_the_air: { label: 'On the air', path: '/tv/on_the_air' },
+  },
+};
+
+/** Up to `count` ids from one of the LISTS, best first. */
+export async function listIds(type, list, count) {
+  const ids = [];
+  const seen = new Set();
+  for (let page = 1; ids.length < count && page <= 500; page++) {
+    const data = await tmdb(LISTS[type][list].path, { page: String(page) });
+    for (const r of data.results || []) {
+      if (seen.has(r.id) || ids.length >= count) continue;
+      seen.add(r.id);
+      ids.push({ sourceId: String(r.id), title: r.title ?? r.name });
+    }
+    if (page >= (data.total_pages || 1)) break;
+  }
+  return ids;
+}

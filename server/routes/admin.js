@@ -7,6 +7,7 @@ import { badRequest, conflict, notFound } from '../lib/errors.js';
 import { date, idParam, integer, oneOf, text, url } from '../lib/validate.js';
 import { getItemDetail, listCards } from '../services/catalog.js';
 import { lastAutoRefresh, refreshStaleItems } from '../services/auto-refresh.js';
+import { MAX_COUNT, availableLists, cancelJob, getJob, startJob } from '../services/bulk-import.js';
 import { importItem, refreshItem, searchSource, sourceFor, sourceStatus } from '../services/importer.js';
 
 export const adminRoutes = Router();
@@ -39,6 +40,22 @@ adminRoutes.post('/import', async (req, res) => {
   const sourceId = text(String(req.body.sourceId ?? ''), 'Source id', { required: true, max: 40 });
   if (!/^\d+$/.test(sourceId)) throw badRequest('Source id must be a number.');
   res.status(201).json(await importItem(type, sourceId));
+});
+
+// ── Bulk import (a whole list at once, in the background) ───────────────
+adminRoutes.get('/bulk-import', (req, res) => {
+  res.json({ job: getJob(), lists: availableLists(), maxCount: MAX_COUNT, sources: sourceStatus() });
+});
+
+adminRoutes.post('/bulk-import', (req, res) => {
+  const type = oneOf(req.body.type, 'Type', ITEM_TYPES);
+  const list = text(req.body.list, 'List', { required: true, max: 40 });
+  const count = integer(req.body.count, 'How many', { required: true, min: 1, max: MAX_COUNT });
+  res.status(202).json({ job: startJob({ type, list, count }) });
+});
+
+adminRoutes.post('/bulk-import/cancel', (req, res) => {
+  res.json({ job: cancelJob() });
 });
 
 // ── Items ───────────────────────────────────────────────────────────────

@@ -2,6 +2,7 @@
 import { api } from './api.js';
 import { h, icon, replace } from './dom.js';
 import { adminNewItem, adminNewPerson } from './pages/admin/add.js';
+import { adminBulkImport } from './pages/admin/bulk.js';
 import { adminDashboard } from './pages/admin/dashboard.js';
 import { adminEditor } from './pages/admin/editor.js';
 import { adminImport } from './pages/admin/import.js';
@@ -30,6 +31,7 @@ route('/watchlist', watchlistPage, { auth: true });
 route('/profile', profilePage, { auth: true });
 route('/admin', adminDashboard, { auth: true, admin: true });
 route('/admin/import', adminImport, { auth: true, admin: true });
+route('/admin/bulk-import', adminBulkImport, { auth: true, admin: true });
 route('/admin/items', adminItems, { auth: true, admin: true });
 route('/admin/items/:id', adminEditor, { auth: true, admin: true });
 route('/admin/new-item', adminNewItem, { auth: true, admin: true });

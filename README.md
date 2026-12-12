@@ -50,7 +50,8 @@ Postgres, with a fake TMDB/IGDB (`tests/fixtures/fake-sources.js`, fictional tit
 2. **App:** push this repo to GitHub, then on [Render](https://render.com) choose *New → Blueprint* and pick the repo.
    `render.yaml` sets everything up; Render asks for `DATABASE_URL`, the API keys and `ADMIN_EMAILS`.
    (Any Node host works; there is also a `Dockerfile`.)
-3. Open the site, sign up with your admin email, and import a few titles from **Admin → Import a title**.
+3. Open the site, sign up with your admin email, and fill the catalog from **Admin → Bulk import**
+   (e.g. the 200 most popular movies), or add single titles from **Admin → Import a title**.
 
 **Automatic updates** run inside the server every 6 hours (`AUTO_REFRESH_HOURS`). Free hosts that sleep when idle
 won't run them reliably, so you can also schedule `npm run refresh` (a Render Cron Job, or any scheduler).
@@ -77,6 +78,7 @@ server/
     catalog.js        reading the catalog (one shared "poster card" query)
     tracking.js       the tracking rules (see below)
     importer.js       import + refresh from TMDB/IGDB; never touches personal data
+    bulk-import.js    imports a whole list (Popular, Top rated…) in the background
     auto-refresh.js   keeps ongoing shows and upcoming titles fresh
     sources/          tmdb.js, igdb.js: turn each API's answer into one common shape
 public/

@@ -543,6 +543,22 @@ a.stat-tile:hover { transform: translateY(-2px); color: var(--text); }
 .episode-add-fields { display: grid; grid-template-columns: 90px 90px 1fr 90px 170px auto; gap: 8px; align-items: center; }
 .episode-add-fields label { display: flex; align-items: center; gap: 6px; color: var(--muted); font-weight: 700; font-size: 13px; }
 
+/* Bulk import */
+.import-links { display: inline-flex; gap: 18px; flex-wrap: wrap; }
+.bulk-progress { padding: 22px; display: grid; gap: 14px; margin-top: 18px; }
+.bulk-progress p { margin: 0; }
+.bulk-progress > .btn { justify-self: start; }
+.bulk-progress .section-head { margin: 0; }
+.bulk-stats { display: flex; gap: 28px; flex-wrap: wrap; }
+.bulk-stat { display: flex; align-items: baseline; gap: 6px; }
+.bulk-stat b { font-size: 24px; font-variant-numeric: tabular-nums; }
+.bulk-stat.is-good b { color: var(--accent); }
+.bulk-stat.is-bad b { color: var(--danger); }
+.progress.is-running span { background-size: 200% 100%; background-image: linear-gradient(90deg, var(--show), var(--accent), var(--show)); animation: progress-flow 1.6s linear infinite; }
+@keyframes progress-flow { to { background-position: -200% 0; } }
+.bulk-errors summary { cursor: pointer; color: var(--muted); font-size: 14px; }
+.bulk-errors ul { margin: 8px 0 0; padding-left: 20px; font-size: 13px; color: #ffc2c9; }
+
 /* 13. Popups & toasts ------------------------------------------------------ */
 .modal-backdrop { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; padding: 20px; background: rgba(2, 5, 12, 0.72); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); animation: fade-in 0.2s; }
 .modal-backdrop.is-leaving { animation: fade-in 0.18s reverse forwards; }

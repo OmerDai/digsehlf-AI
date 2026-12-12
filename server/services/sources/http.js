@@ -1,12 +1,20 @@
 // Shared helper for talking to outside data services.
 import { HttpError } from '../../lib/errors.js';
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 export async function fetchJson(url, options = {}, serviceName = 'The data source') {
   let response;
-  try {
-    response = await fetch(url, { ...options, signal: AbortSignal.timeout(15_000) });
-  } catch (error) {
-    throw new HttpError(502, `${serviceName} could not be reached. Please try again in a moment.`, 'SOURCE_UNREACHABLE');
+  // If the service says "too many requests" (429), wait and try again a few times.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      response = await fetch(url, { ...options, signal: AbortSignal.timeout(15_000) });
+    } catch (error) {
+      throw new HttpError(502, `${serviceName} could not be reached. Please try again in a moment.`, 'SOURCE_UNREACHABLE');
+    }
+    if (response.status !== 429 || attempt >= 4) break;
+    const retryAfter = Number(response.headers.get('retry-after'));
+    await sleep(retryAfter > 0 ? retryAfter * 1000 : 1000 * 2 ** attempt);
   }
   if (response.status === 404) throw new HttpError(404, `${serviceName} has no such title.`, 'SOURCE_NOT_FOUND');
   if (response.status === 401 || response.status === 403) {

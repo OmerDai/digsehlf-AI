@@ -80,6 +80,7 @@ const igdbGame = {
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
 export const calls = [];
+let busyOnce = false;
 
 export function installFakeSources() {
   const realFetch = globalThis.fetch;
@@ -91,6 +92,21 @@ export function installFakeSources() {
       if (p === '/search/movie') return json({ results: [{ id: 9001, title: 'The Long Orbit', release_date: '2021-03-12', poster_path: '/long-orbit.jpg' }, { id: 9002, title: 'The Long Orbit II', release_date: '2027-01-01', poster_path: null }] });
       if (p === '/search/tv') return json({ results: [{ id: 7001, name: 'Harbor Lights', first_air_date: '2022-09-01', poster_path: '/harbor.jpg' }] });
       if (p === '/movie/9001') return json(tmdbMovie);
+      // Bulk import lists: page 1 has an existing title (9001) and new ones; page 2 has one more.
+      if (p === '/movie/popular') {
+        const page = url.searchParams.get('page');
+        const results = page === '1' ? [{ id: 9001, title: 'The Long Orbit' }, { id: 9004, title: 'Quiet Comet' }, { id: 9005, title: 'Busy Signal' }, { id: 9404, title: 'Ghost Film' }] : [{ id: 9006, title: 'Last Reel' }];
+        return json({ page: Number(page), total_pages: 2, results });
+      }
+      const generic = p.match(/^\/movie\/(900[4-6])$/);
+      if (generic) {
+        // 9005 says "too many requests" once, to check that DigShelf waits and retries.
+        if (generic[1] === '9005' && !busyOnce) {
+          busyOnce = true;
+          return new Response('{}', { status: 429, headers: { 'retry-after': '0' } });
+        }
+        return json({ id: Number(generic[1]), title: `Film ${generic[1]}`, release_date: '2020-01-01', runtime: 90, overview: '', poster_path: null, credits: { cast: [], crew: [] } });
+      }
       if (p === '/tv/7001') return json(tmdbShow());
       if (p === '/tv/7001/season/1') return json(season(1, 4));
       if (p === '/tv/7001/season/2') return json(season(2, showEpisodesInSeason2));
@@ -104,6 +120,8 @@ export function installFakeSources() {
       if (url.pathname.endsWith('/games') && body.startsWith('search')) {
         return json([{ id: 3301, name: 'Ember Vale', first_release_date: 1667433600, cover: { image_id: 'co_ember' } }]);
       }
+      if (url.pathname.endsWith('/games') && body.includes('sort total_rating_count desc')) return json([{ id: 3301, name: 'Ember Vale' }, { id: 3302, name: 'Tin Garden' }]);
+      if (url.pathname.endsWith('/games') && body.includes('where id = 3302')) return json([{ ...igdbGame, id: 3302, name: 'Tin Garden', involved_companies: [] }]);
       if (url.pathname.endsWith('/games')) return json(body.includes('where id = 3301') ? [igdbGame] : []);
       if (url.pathname.endsWith('/game_time_to_beats')) return json([{ normally: 30 * 3600 }]);
     }

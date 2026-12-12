@@ -16,6 +16,7 @@ const { pool } = await import('../server/db.js');
 const { migrate } = await import('../server/migrate.js');
 const { createApp } = await import('../server/app.js');
 const { refreshStaleItems } = await import('../server/services/auto-refresh.js');
+const { waitForJob } = await import('../server/services/bulk-import.js');
 
 let server;
 let base;
@@ -353,5 +354,45 @@ describe('admin editing and refresh', () => {
     assert.equal(summary.refreshed, 1);
     const again = await refreshStaleItems({ log: () => {} });
     assert.equal(again.checked, 0);
+  });
+});
+
+describe('bulk import', () => {
+  test('imports a whole list, skips what is there, reports failures and retries when told to slow down', async () => {
+    assert.equal((await alice('POST', '/admin/bulk-import', { type: 'movie', list: 'popular', count: 10 })).status, 403);
+    assert.equal((await admin('POST', '/admin/bulk-import', { type: 'movie', list: 'nope', count: 10 })).status, 400);
+    assert.equal((await admin('POST', '/admin/bulk-import', { type: 'movie', list: 'popular', count: 5000 })).status, 400);
+
+    let r = await admin('GET', '/admin/bulk-import');
+    assert.ok(r.data.lists.movie.some((l) => l.id === 'top_rated'));
+    assert.ok(r.data.lists.game.some((l) => l.id === 'popular'));
+
+    r = await admin('POST', '/admin/bulk-import', { type: 'movie', list: 'popular', count: 10 });
+    assert.equal(r.status, 202);
+    assert.equal((await admin('POST', '/admin/bulk-import', { type: 'show', list: 'popular', count: 5 })).status, 409);
+
+    const job = await waitForJob();
+    assert.equal(job.status, 'done');
+    assert.equal(job.total, 5);
+    assert.equal(job.skipped, 1); // The Long Orbit was already imported
+    assert.equal(job.imported, 3); // including Busy Signal, after one "429"
+    assert.equal(job.failed, 1); // Ghost Film does not exist at the source
+    assert.match(job.errors[0], /Ghost Film/);
+
+    const titles = (await guest('GET', '/items?type=movie&limit=50')).data.items.map((i) => i.title);
+    for (const t of ['Film 9004', 'Film 9005', 'Film 9006']) assert.ok(titles.includes(t), t);
+
+    // Running it again adds nothing new.
+    await admin('POST', '/admin/bulk-import', { type: 'movie', list: 'popular', count: 10 });
+    const again = await waitForJob();
+    assert.equal(again.imported, 0);
+    assert.equal(again.skipped, 4);
+  });
+
+  test('games come from IGDB lists', async () => {
+    await admin('POST', '/admin/bulk-import', { type: 'game', list: 'popular', count: 2 });
+    const job = await waitForJob();
+    assert.equal(job.imported, 1);
+    assert.equal(job.skipped, 1);
   });
 });

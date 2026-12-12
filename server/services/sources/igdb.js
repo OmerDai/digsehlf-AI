@@ -26,10 +26,20 @@ async function getToken() {
   return token.value;
 }
 
+// IGDB allows 4 requests per second, so requests are spaced at least 260 ms apart.
+let nextSlot = 0;
+async function waitForSlot() {
+  const now = Date.now();
+  const at = Math.max(now, nextSlot);
+  nextSlot = at + 260;
+  if (at > now) await new Promise((resolve) => setTimeout(resolve, at - now));
+}
+
 async function igdb(endpoint, body) {
   if (!isConfigured()) {
     throw new HttpError(503, 'IGDB is not set up on this server (IGDB_CLIENT_ID / IGDB_CLIENT_SECRET are missing).', 'SOURCE_NOT_CONFIGURED');
   }
+  await waitForSlot();
   const headers = { 'Client-ID': config.igdbClientId, Authorization: `Bearer ${await getToken()}`, Accept: 'application/json' };
   return fetchJson(`${API}/${endpoint}`, { method: 'POST', headers, body }, 'IGDB');
 }
@@ -97,4 +107,28 @@ export async function fetchGame(id) {
     crew: [],
     episodes: [],
   };
+}
+
+// Ready-made lists for bulk import. Only main games: no editions, DLCs or expansions.
+const MAIN_GAMES = 'version_parent = null & parent_game = null';
+export const LISTS = {
+  popular: { label: 'Most popular', query: () => `where ${MAIN_GAMES} & total_rating_count > 0; sort total_rating_count desc;` },
+  top_rated: { label: 'Top rated', query: () => `where ${MAIN_GAMES} & total_rating_count >= 50; sort total_rating desc;` },
+  upcoming: {
+    label: 'Upcoming & anticipated',
+    query: () => `where ${MAIN_GAMES} & first_release_date > ${Math.floor(Date.now() / 1000)} & hypes > 0; sort hypes desc;`,
+  },
+};
+
+/** Up to `count` game ids from one of the LISTS, best first. */
+export async function listIds(list, count) {
+  const query = LISTS[list].query();
+  const ids = [];
+  while (ids.length < count) {
+    const limit = Math.min(500, count - ids.length);
+    const rows = await igdb('games', `fields name; ${query} limit ${limit}; offset ${ids.length};`);
+    ids.push(...rows.map((g) => ({ sourceId: String(g.id), title: g.name })));
+    if (rows.length < limit) break;
+  }
+  return ids;
 }
