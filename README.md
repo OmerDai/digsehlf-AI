@@ -26,7 +26,7 @@ Sign up with an email listed in `ADMIN_EMAILS` and you're an admin. To promote s
 
 | Source | What for | Where to get it | Setting |
 |---|---|---|---|
-| TMDB | Movies, TV shows, episodes, people | themoviedb.org → Settings → API → *API Read Access Token* | `TMDB_READ_TOKEN` |
+| TMDB | Movies, TV shows, episodes, people | themoviedb.org → Settings → API → *API Read Access Token* (or the *API Key*) | `TMDB_READ_TOKEN` |
 | IGDB | Video games | dev.twitch.tv/console/apps → register an app → Client ID + secret | `IGDB_CLIENT_ID`, `IGDB_CLIENT_SECRET` |
 
 Keys only ever live on the server. The browser never sees them; it only talks to DigShelf's own `/api`.

@@ -22,7 +22,12 @@ async function tmdb(path, params = {}) {
   }
   const url = new URL(API + path);
   for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
-  return fetchJson(url, { headers: { Authorization: `Bearer ${config.tmdbToken}`, Accept: 'application/json' } }, 'TMDB');
+  // TMDB offers two kinds of credential: the long "API Read Access Token" (sent as a header)
+  // and the short 32-character "API Key" (sent in the URL). Either works here.
+  const headers = { Accept: 'application/json' };
+  if (/^[0-9a-f]{32}$/i.test(config.tmdbToken)) url.searchParams.set('api_key', config.tmdbToken);
+  else headers.Authorization = `Bearer ${config.tmdbToken}`;
+  return fetchJson(url, { headers }, 'TMDB');
 }
 
 // TMDB job names → DigShelf crew roles (anything else is skipped).
