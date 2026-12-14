@@ -1,0 +1,198 @@
+// The AI helper for franchises: asks Claude (Anthropic's API) to draft a
+// franchise's description, tagline, watch order and extra lists (phases,
+// sagas, chronological order…). Nothing is saved here: the admin reviews the
+// draft and applies the parts they want (franchises.applyDraft).
+//
+// Needs ANTHROPIC_API_KEY on the server. Each draft is one API call, billed
+// to that key's Anthropic account.
+import Anthropic from '@anthropic-ai/sdk';
+import { config } from '../config.js';
+import { many, one } from '../db.js';
+import { HttpError, notFound } from '../lib/errors.js';
+
+const MODEL = 'claude-opus-5-5';
+
+export const isConfigured = () => Boolean(config.anthropicApiKey);
+
+let client = null;
+function anthropic() {
+  if (!isConfigured()) {
+    throw new HttpError(503, 'The AI helper is not set up on this server (ANTHROPIC_API_KEY is missing).', 'AI_NOT_CONFIGURED');
+  }
+  client ??= new Anthropic({ apiKey: config.anthropicApiKey, timeout: 120_000, maxRetries: 2 });
+  return client;
+}
+
+// A title the model refers to. year 0 = unknown.
+const TITLE = {
+  type: 'object',
+  properties: {
+    title: { type: 'string' },
+    year: { type: 'integer' },
+    type: { type: 'string', enum: ['movie', 'show', 'game'] },
+  },
+  required: ['title', 'year', 'type'],
+  additionalProperties: false,
+};
+
+const DRAFT_SCHEMA = {
+  type: 'object',
+  properties: {
+    description: { type: 'string' },
+    tagline: { type: 'string' },
+    watchOrder: { type: 'array', items: TITLE },
+    lists: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          name: { type: 'string' },
+          description: { type: 'string' },
+          sections: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: { name: { type: 'string' }, titles: { type: 'array', items: TITLE } },
+              required: ['name', 'titles'],
+              additionalProperties: false,
+            },
+          },
+        },
+        required: ['name', 'description', 'sections'],
+        additionalProperties: false,
+      },
+    },
+  },
+  required: ['description', 'tagline', 'watchOrder', 'lists'],
+  additionalProperties: false,
+};
+
+const SYSTEM = `You help the admin of DigShelf, a site where people track the movies, TV shows and video games they watch and play, build franchise pages.
+Given a franchise, reply with:
+- description: 2–4 sentences for the franchise page. Plain, inviting, no spoilers past the premise.
+- tagline: one short line (under 80 characters) shown under the franchise name.
+- watchOrder: the titles of the franchise in the order a newcomer should experience them. Include the main movies, TV shows and games that belong to it; leave out documentaries, shorts and minor spin-offs unless the admin asks for them.
+- lists: up to 4 extra lists that help fans, e.g. phases or sagas (each phase a section), chronological story order, or "essentials". Release order and top rated already exist on the site, so don't make those. A list with no natural split has one section with an empty name. Return an empty array when nothing useful fits.
+Write every title exactly as it is officially released in English, with its first release year (0 if unknown) and type. When a title appears in the catalog list you are given, copy its title and year from there.`;
+
+const norm = (text) =>
+  String(text || '')
+    .normalize('NFKD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .replace(/&/g, 'and')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+const mainTitle = (text) => norm(String(text || '').split(/[:–—-]\s/)[0]);
+const yearOf = (date) => (date ? Number(String(date).slice(0, 4)) : null);
+
+/** Find the catalog item a model-written title refers to (same type, closest year), or null. */
+export function matchTitle(ref, catalog) {
+  const wanted = norm(ref.title);
+  const pick = (candidates) => {
+    if (!candidates.length) return null;
+    if (!ref.year) return candidates.length === 1 ? candidates[0] : null;
+    const scored = candidates.map((c) => ({ c, diff: c.year ? Math.abs(c.year - ref.year) : 99 })).sort((a, b) => a.diff - b.diff);
+    return scored[0].diff <= 1 ? scored[0].c : null;
+  };
+  const sameType = catalog.filter((c) => c.type === ref.type);
+  return (
+    pick(sameType.filter((c) => c.norm === wanted)) ||
+    pick(sameType.filter((c) => c.main === wanted || c.norm === mainTitle(ref.title))) ||
+    null
+  );
+}
+
+/** Catalog titles whose names share a significant word with the franchise (or its titles), as hints. */
+async function catalogHints(franchise, ownTitles) {
+  const words = [...new Set(norm(`${franchise.name} ${ownTitles.map((t) => t.title).join(' ')}`).split(' '))]
+    .filter((w) => w.length >= 4 && !['with', 'from', 'that', 'this', 'part', 'movie', 'season'].includes(w))
+    .slice(0, 12);
+  if (!words.length) return [];
+  return many(
+    `SELECT title, type, release_date FROM items
+      WHERE lower(title) LIKE ANY($1::text[]) ORDER BY release_date NULLS LAST LIMIT 300`,
+    [words.map((w) => `%${w.replace(/[\\%_]/g, (c) => `\\${c}`)}%`)],
+  );
+}
+
+const line = (t) => `- ${t.title} (${yearOf(t.release_date) || 'year unknown'}, ${t.type})`;
+
+/**
+ * Ask Claude for a draft. `instructions` is optional free text from the admin
+ * ("only the Infinity Saga", "include the Disney+ shows").
+ * Returns { draft, model } where every title carries itemId (null when it isn't in DigShelf).
+ */
+export async function draftFranchise(franchiseId, instructions = '') {
+  const franchise = await one(
+    `SELECT f.*, p.name AS parent_name FROM franchises f LEFT JOIN franchises p ON p.id = f.parent_id WHERE f.id = $1`,
+    [franchiseId],
+  );
+  if (!franchise) throw notFound('Franchise not found.');
+  const own = await many(
+    `SELECT i.title, i.type, i.release_date FROM franchise_items fi JOIN items i ON i.id = fi.item_id
+      WHERE fi.franchise_id = $1 ORDER BY fi.position`,
+    [franchiseId],
+  );
+  const hints = await catalogHints(franchise, own);
+
+  const prompt = [
+    `Franchise: ${franchise.name}`,
+    franchise.parent_name ? `It sits inside: ${franchise.parent_name}` : null,
+    franchise.description ? `Current description: ${franchise.description}` : null,
+    own.length ? `Titles already in its watch order:\n${own.map(line).join('\n')}` : 'It has no titles yet.',
+    hints.length ? `Possibly related titles in the DigShelf catalog:\n${hints.map(line).join('\n')}` : null,
+    instructions ? `The admin's instructions: ${instructions}` : null,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  let response;
+  try {
+    response = await anthropic().beta.messages.create({
+      model: MODEL,
+      max_tokens: 16000,
+      // If the model declines, the API retries on a fallback model in the same call.
+      betas: ['server-side-fallback-2026-07-01'],
+      fallbacks: 'default',
+      output_config: { effort: 'medium', format: { type: 'json_schema', schema: DRAFT_SCHEMA } },
+      system: SYSTEM,
+      messages: [{ role: 'user', content: prompt }],
+    });
+  } catch (error) {
+    if (error instanceof Anthropic.AuthenticationError) throw new HttpError(502, 'Anthropic did not accept the API key. Check ANTHROPIC_API_KEY.', 'AI_FAILED');
+    if (error instanceof Anthropic.RateLimitError) throw new HttpError(429, 'The AI helper is busy right now. Try again in a minute.', 'AI_BUSY');
+    if (error instanceof Anthropic.APIError) throw new HttpError(502, `The AI helper failed (${error.status ?? 'no response'}). Try again later.`, 'AI_FAILED');
+    throw error;
+  }
+  if (response.stop_reason === 'refusal') throw new HttpError(502, 'The AI helper declined this request.', 'AI_FAILED');
+  if (response.stop_reason === 'max_tokens') throw new HttpError(502, 'The draft was too long. Add instructions to narrow it down.', 'AI_FAILED');
+  const text = response.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
+  let raw;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    throw new HttpError(502, 'The AI helper sent back something unreadable. Try again.', 'AI_FAILED');
+  }
+
+  // Link every title to the catalog.
+  const catalog = (await many('SELECT id, title, type, release_date FROM items')).map((c) => ({
+    id: c.id,
+    type: c.type,
+    year: yearOf(c.release_date),
+    norm: norm(c.title),
+    main: mainTitle(c.title),
+  }));
+  const link = (ref) => ({ title: String(ref.title).slice(0, 200), year: ref.year || null, type: ref.type, itemId: matchTitle(ref, catalog)?.id ?? null });
+  const draft = {
+    description: String(raw.description || '').slice(0, 2000),
+    tagline: String(raw.tagline || '').slice(0, 160),
+    watchOrder: (raw.watchOrder || []).slice(0, 300).map(link),
+    lists: (raw.lists || []).slice(0, 6).map((l) => ({
+      name: String(l.name || 'List').slice(0, 80),
+      description: String(l.description || '').slice(0, 500),
+      sections: (l.sections || []).slice(0, 30).map((s) => ({ name: String(s.name || '').slice(0, 80), titles: (s.titles || []).slice(0, 200).map(link) })),
+    })),
+  };
+  return { draft, model: response.model };
+}

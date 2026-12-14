@@ -81,6 +81,7 @@ const igdbGame = {
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
 export const calls = [];
+export const aiRequests = [];
 let busyOnce = false;
 
 export function installFakeSources() {
@@ -99,7 +100,13 @@ export function installFakeSources() {
         const results = page === '1' ? [{ id: 9001, title: 'The Long Orbit' }, { id: 9004, title: 'Quiet Comet' }, { id: 9005, title: 'Busy Signal' }, { id: 9404, title: 'Ghost Film' }] : [{ id: 9006, title: 'Last Reel' }];
         return json({ page: Number(page), total_pages: 2, results });
       }
-      const generic = p.match(/^\/movie\/(900[4-6])$/);
+      // A collection (for franchises): the movie we already have plus one new film.
+      if (p === '/search/collection') return json({ results: [{ id: 880, name: 'The Long Orbit Collection', overview: 'Every orbit.', poster_path: '/col.jpg', backdrop_path: '/col-wide.jpg' }] });
+      if (p === '/collection/880') {
+        return json({ id: 880, name: 'The Long Orbit Collection', overview: 'Every orbit, in one place.', backdrop_path: '/col-wide.jpg',
+          parts: [{ id: 9007, title: 'Film 9007', release_date: '2024-05-01' }, { id: 9001, title: 'The Long Orbit', release_date: '2021-03-12' }] });
+      }
+      const generic = p.match(/^\/movie\/(900[4-7])$/);
       if (generic) {
         // 9005 says "too many requests" once, to check that DigShelf waits and retries.
         if (generic[1] === '9005' && !busyOnce) {
@@ -117,16 +124,54 @@ export function installFakeSources() {
     }
     if (url.host === 'www.wikidata.org') {
       const ids = url.searchParams.get('ids');
-      if (url.searchParams.get('props') === 'labels') return json({ entities: { Q155: { labels: { en: { value: 'Brazil' } } } } });
-      const claim = (id, rank = 'normal') => ({ rank, mainsnak: { datavalue: { value: { id } } } });
+      if (url.searchParams.get('props') === 'labels') {
+        const names = { Q155: 'Brazil', QA1: 'Silver Lens Award', QA2: 'Harbor Prize', QA3: 'Golden Reel', QW1: 'Glass Harbor' };
+        for (let n = 1; n <= 5; n += 1) names[`QN${n}`] = `Critics Nomination ${n}`;
+        const entities = {};
+        for (const id of ids.split('|')) if (names[id]) entities[id] = { labels: { en: { value: names[id] } } };
+        return json({ entities });
+      }
+      const claim = (id, rank = 'normal', qualifiers) => ({ rank, mainsnak: { datavalue: { value: { id } } }, qualifiers });
+      const when = (y, work) => ({
+        P585: [{ datavalue: { value: { time: `+${y}-00-00T00:00:00Z` } } }],
+        ...(work ? { P1686: [{ datavalue: { value: { id: work } } }] } : {}),
+      });
       if (ids === 'Q501') {
         return json({ entities: { Q501: { claims: {
           P27: [claim('Q155'), claim('Q999', 'deprecated')],
-          P166: [claim('QA1'), claim('QA2'), claim('QA3')],
+          P166: [claim('QA1', 'normal', when(2019, 'QW1')), claim('QA2', 'normal', when(2022)), claim('QA3')],
           P1411: [claim('QN1'), claim('QN2'), claim('QN3'), claim('QN4'), claim('QN5')],
         } } } });
       }
       return json({ entities: {} });
+    }
+    if (url.host === 'api.anthropic.com' && url.pathname === '/v1/messages') {
+      aiRequests.push(JSON.parse(options.body));
+      const freshYear = new Date(Date.now() - 5 * 86_400_000).getUTCFullYear();
+      const draft = {
+        description: 'A saga about very long orbits.',
+        tagline: 'Around and around we go.',
+        watchOrder: [
+          { title: 'The Long Orbit', year: 2021, type: 'movie' },
+          { title: 'fresh film', year: freshYear, type: 'movie' },
+          { title: 'The Long Orbit: Return', year: 2031, type: 'movie' },
+        ],
+        lists: [
+          {
+            name: 'Phases',
+            description: 'The saga in phases.',
+            sections: [
+              { name: 'Phase One', titles: [{ title: 'The Long Orbit', year: 2021, type: 'movie' }] },
+              { name: 'Phase Two', titles: [{ title: 'Fresh Film', year: freshYear, type: 'movie' }, { title: 'Harbor Lights', year: 2022, type: 'show' }] },
+            ],
+          },
+        ],
+      };
+      return json({
+        id: 'msg_test', type: 'message', role: 'assistant', model: 'claude-opus-5-5', stop_reason: 'end_turn', stop_sequence: null,
+        content: [{ type: 'text', text: JSON.stringify(draft) }],
+        usage: { input_tokens: 10, output_tokens: 10 },
+      });
     }
     if (url.host === 'id.twitch.tv') return json({ access_token: 'fake-token', expires_in: 3600 });
     if (url.host === 'api.igdb.com') {

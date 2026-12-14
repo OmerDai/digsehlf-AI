@@ -9,8 +9,9 @@ process.env.IGDB_CLIENT_ID = 'test-id';
 process.env.IGDB_CLIENT_SECRET = 'test-secret';
 process.env.ADMIN_EMAILS = 'admin@example.com';
 process.env.AUTO_REFRESH_HOURS = '0';
+process.env.ANTHROPIC_API_KEY = 'test-anthropic-key';
 
-const { installFakeSources, airMoreEpisodes } = await import('./fixtures/fake-sources.js');
+const { installFakeSources, airMoreEpisodes, aiRequests } = await import('./fixtures/fake-sources.js');
 installFakeSources();
 const { pool } = await import('../server/db.js');
 const { migrate } = await import('../server/migrate.js');
@@ -135,14 +136,20 @@ describe('import', () => {
     const person = await guest('GET', `/people/${mara.personId}`);
     assert.equal(person.data.person.placeOfBirth, 'Porto, Portugal');
     assert.equal(person.data.person.biography, 'Mara Quill is an actor.');
-    // Nationality and awards arrive from Wikidata in the background after the first visit.
-    assert.equal(person.data.updating, true);
-    await new Promise((r) => setTimeout(r, 150));
-    const again = await guest('GET', `/people/${mara.personId}`);
+    // Nationality and awards come from Wikidata: fetched as soon as the movie page
+    // was opened (or while the person page waits briefly), so they're here on the first visit.
+    const again = person;
     assert.equal(again.data.updating, false);
     assert.equal(again.data.person.nationality, 'Brazil');
     assert.equal(again.data.person.awardsWon, 3);
     assert.equal(again.data.person.awardNominations, 5);
+    // Award names with years (newest first) and the work they were for, for the hover list.
+    assert.deepEqual(again.data.person.awardList.won, [
+      { name: 'Harbor Prize', year: 2022, work: null },
+      { name: 'Silver Lens Award', year: 2019, work: 'Glass Harbor' },
+      { name: 'Golden Reel', year: null, work: null },
+    ]);
+    assert.equal(again.data.person.awardList.nominated.length, 5);
     assert.equal(person.data.person.birthday, '1984-06-02');
   });
 
@@ -610,6 +617,139 @@ describe('franchises, tags and shelves', () => {
     assert.equal(r.data.shelves[1].items.length, 0); // the franchise has no games
     assert.equal(r.data.shelves[2].items, undefined);
     assert.equal((await guest('GET', '/shelves/nope')).status, 404);
+  });
+
+  test('admins set how long the New and Soon badges last', async () => {
+    let r = await guest('GET', `/franchises/${ids.franchise}`);
+    const fresh = () => r.data.items.find((i) => i.id === ids.fresh);
+    assert.equal(fresh().badge, 'new');
+    assert.equal(fresh().badgeLabel, 'New');
+
+    assert.equal((await alice('PUT', '/admin/settings/badges', { newDays: 3 })).status, 403);
+    assert.equal((await admin('PUT', '/admin/settings/badges', { newEnabled: true, newDays: 0, soonEnabled: true, soonDays: 0 })).status, 400);
+    r = await admin('PUT', '/admin/settings/badges', { newEnabled: true, newDays: 3, newLabel: 'Just out', soonEnabled: true, soonDays: 10, soonLabel: 'Soon' });
+    assert.deepEqual(r.data.badges, { newEnabled: true, newDays: 3, newLabel: 'Just out', soonEnabled: true, soonDays: 10, soonLabel: 'Soon' });
+
+    // Fresh Film came out 5 days ago: no longer new. Tomorrow Film is 30 days away: beyond the 10-day "Soon" window.
+    r = await guest('GET', `/franchises/${ids.franchise}`);
+    assert.equal(fresh().badge, null);
+    r = await guest('GET', '/shelves/home');
+    assert.equal(r.data.shelves.find((s) => s.kind === 'upcoming').items.length, 0);
+    assert.ok(!r.data.shelves.find((s) => s.kind === 'new').items.some((i) => i.id === ids.fresh));
+
+    await admin('PUT', '/admin/settings/badges', { newEnabled: true, newDays: 30, newLabel: 'Just out', soonEnabled: true, soonDays: 0, soonLabel: 'Soon' });
+    r = await guest('GET', `/franchises/${ids.franchise}`);
+    assert.equal(fresh().badgeLabel, 'Just out');
+    r = await guest('GET', '/shelves/home');
+    assert.deepEqual(r.data.shelves.find((s) => s.kind === 'upcoming').items.map((i) => i.id), [ids.future]);
+    assert.equal((await admin('GET', '/admin/settings/badges')).data.badges.newDays, 30);
+  });
+
+  test('franchise lists: automatic release and rating orders, manual lists with sections', async () => {
+    const id = ids.franchise;
+    let r = await guest('GET', `/franchises/${id}`);
+    assert.deepEqual(r.data.lists.map((l) => [l.name, l.kind]), [['Release order', 'release'], ['Top rated', 'rating']]);
+    const byRelease = r.data.lists[0].entries.map((e) => e.itemId);
+    const dates = byRelease.map((itemId) => r.data.items.find((i) => i.id === itemId).releaseDate);
+    assert.deepEqual(dates, [...dates].sort());
+    // Only rated titles are in "Top rated", best first.
+    const rated = r.data.items.filter((i) => i.community);
+    assert.deepEqual(r.data.lists[1].entries.map((e) => e.itemId), rated.sort((a, b) => b.community.average - a.community.average).map((i) => i.id));
+
+    assert.equal((await alice('POST', `/admin/franchises/${id}/lists`, { name: 'Phases' })).status, 403);
+    r = await admin('POST', `/admin/franchises/${id}/lists`, { name: 'Phases', kind: 'manual', description: 'Story arcs.' });
+    assert.equal(r.status, 201);
+    const phases = r.data.listId;
+    // A title from outside the franchise (the game) is allowed in a manual list.
+    r = await admin('PUT', `/admin/franchise-lists/${phases}/items`, {
+      entries: [
+        { itemId: ids.movie, section: 'Phase One' },
+        { itemId: ids.fresh, section: 'Phase One' },
+        { itemId: ids.game, section: 'Phase Two' },
+        { itemId: ids.movie, section: 'dupe' },
+      ],
+    });
+    const list = r.data.lists.find((l) => l.id === phases);
+    assert.deepEqual(list.entries, [
+      { itemId: ids.movie, section: 'Phase One' },
+      { itemId: ids.fresh, section: 'Phase One' },
+      { itemId: ids.game, section: 'Phase Two' },
+    ]);
+    assert.deepEqual(r.data.extraItems.map((i) => i.id), [ids.game]);
+    // Automatic lists can't be hand-ordered.
+    const releaseList = r.data.lists[0].id;
+    assert.equal((await admin('PUT', `/admin/franchise-lists/${releaseList}/items`, { entries: [] })).status, 400);
+
+    // Reorder: Phases first.
+    const order = [phases, ...r.data.lists.filter((l) => l.id !== phases).map((l) => l.id)];
+    r = await admin('PUT', `/admin/franchises/${id}/lists/order`, { listIds: order });
+    assert.equal(r.data.lists[0].name, 'Phases');
+    assert.equal((await admin('PUT', `/admin/franchises/${id}/lists/order`, { listIds: [phases] })).status, 400);
+    await admin('PATCH', `/admin/franchise-lists/${phases}`, { name: 'Sagas', description: '' });
+    assert.equal((await admin('DELETE', `/admin/franchise-lists/${releaseList}`)).status, 200);
+    r = await guest('GET', `/franchises/${id}`);
+    assert.deepEqual(r.data.lists.map((l) => l.name), ['Sagas', 'Top rated']);
+  });
+
+  test('a franchise gets a tagline and background, and fills itself from a TMDB collection', async () => {
+    let r = await admin('POST', '/admin/franchises', { name: 'Long Orbit Films', tagline: 'Up there.' });
+    const id = r.data.franchiseId;
+    assert.equal((await admin('PATCH', `/admin/franchises/${id}`, { name: 'Long Orbit Films', backdropUrl: 'javascript:alert(1)' })).status, 400);
+    r = await admin('PATCH', `/admin/franchises/${id}`, { name: 'Long Orbit Films', description: '' });
+    assert.equal(r.data.franchise.tagline, 'Up there.'); // left out → kept
+
+    r = await admin('GET', '/admin/tmdb/collections?q=long%20orbit');
+    assert.equal(r.data.results[0].sourceId, '880');
+    r = await admin('POST', `/admin/franchises/${id}/collection`, { collectionId: '880' });
+    assert.equal(r.status, 200);
+    assert.equal(r.data.summary.total, 2);
+    assert.equal(r.data.summary.imported.length, 1); // 9007 was new; 9001 was already here
+    assert.equal(r.data.franchise.description, 'Every orbit, in one place.');
+    assert.match(r.data.franchise.backdropUrl, /col-wide\.jpg$/);
+    assert.equal(r.data.franchise.tmdbCollectionId, '880');
+    assert.deepEqual(r.data.items.map((i) => i.title), ['The Long Orbit', 'Film 9007']); // release order
+    // Running it again adds nothing twice.
+    r = await admin('POST', `/admin/franchises/${id}/collection`, { collectionId: '880' });
+    assert.equal(r.data.summary.added, 0);
+    r = await admin('GET', '/admin/import-log?action=import');
+    assert.ok(r.data.entries.some((e) => e.title === 'Film 9007'));
+  });
+
+  test('the AI helper drafts a franchise; the admin applies the parts they want', async () => {
+    let r = await admin('POST', '/admin/franchises', { name: 'Orbit Saga' });
+    const id = r.data.franchiseId;
+    assert.equal((await alice('POST', `/admin/franchises/${id}/ai-draft`, {})).status, 403);
+    r = await admin('POST', `/admin/franchises/${id}/ai-draft`, { instructions: 'Only the films.' });
+    assert.equal(r.status, 200);
+    const request = aiRequests.at(-1);
+    assert.equal(request.model, 'claude-opus-5-5');
+    assert.equal(request.output_config.format.type, 'json_schema');
+    assert.match(request.messages[0].content, /Orbit Saga/);
+    assert.match(request.messages[0].content, /Only the films\./);
+
+    const { draft } = r.data;
+    assert.equal(draft.tagline, 'Around and around we go.');
+    // Titles are matched to the catalog (case and punctuation don't matter); unknown ones stay unmatched.
+    assert.deepEqual(draft.watchOrder.map((t) => t.itemId), [ids.movie, ids.fresh, null]);
+    assert.deepEqual(draft.lists[0].sections.map((s) => s.titles.map((t) => t.itemId)), [[ids.movie], [ids.fresh, ids.show]]);
+
+    // Nothing is saved until the admin applies it.
+    r = await guest('GET', `/franchises/${id}`);
+    assert.equal(r.data.items.length, 0);
+    r = await admin('POST', `/admin/franchises/${id}/apply`, {
+      tagline: draft.tagline,
+      watchOrder: draft.watchOrder.filter((t) => t.itemId).map((t) => t.itemId),
+      lists: [{ name: 'Phases', description: 'The saga in phases.', entries: [{ itemId: ids.movie, section: 'Phase One' }, { itemId: ids.fresh, section: 'Phase Two' }] }],
+    });
+    assert.equal(r.status, 200);
+    assert.equal(r.data.franchise.tagline, 'Around and around we go.');
+    assert.equal(r.data.franchise.description, ''); // not applied
+    assert.deepEqual(r.data.items.map((i) => i.id), [ids.movie, ids.fresh]);
+    assert.deepEqual(r.data.lists.map((l) => l.name), ['Release order', 'Top rated', 'Phases']);
+    // Applying a list with the same name again replaces it instead of adding another.
+    r = await admin('POST', `/admin/franchises/${id}/apply`, { lists: [{ name: 'phases', description: '', entries: [{ itemId: ids.fresh, section: '' }] }] });
+    assert.equal(r.data.lists.length, 3);
+    assert.deepEqual(r.data.lists[2].entries, [{ itemId: ids.fresh, section: '' }]);
   });
 });
 

@@ -1,11 +1,14 @@
 // /admin/franchises and /admin/franchises/:id — create franchises, nest them
-// (MCU inside Marvel) and put their titles in watch order.
+// (MCU inside Marvel), give them a look (tagline, background picture), put
+// their titles in watch order and manage their lists. A new franchise opens
+// with a choice: fill it from a TMDB collection, draft it with AI, or by hand.
 import { api } from '../../api.js';
 import { h, icon, replace } from '../../dom.js';
 import { TYPE_LABEL, plural, year } from '../../format.js';
 import { navigate, setTitle } from '../../router.js';
 import { busy, confirmDialog, inlineMessage, posterImage, toast } from '../../ui.js';
-import { adminHead, field } from './common.js';
+import { adminHead, field, imagePreview } from './common.js';
+import { fillSection, listsSection } from './franchise-tools.js';
 
 function parentSelect(franchises, value, excludeId) {
   return h(
@@ -43,8 +46,8 @@ export async function adminFranchises() {
           busy(create, async () => {
             try {
               const r = await api('/admin/franchises', { method: 'POST', body: { name: name.value, description: description.value, parentId: parent.value || null } });
-              toast('Franchise created — now add its titles');
-              navigate(`/admin/franchises/${r.franchiseId}`);
+              toast('Franchise created');
+              navigate(`/admin/franchises/${r.franchiseId}?new=1`);
             } catch (error) {
               inlineMessage(message, error.message);
             }
@@ -79,7 +82,7 @@ export async function adminFranchises() {
   );
 }
 
-export async function adminFranchiseEditor({ params }) {
+export async function adminFranchiseEditor({ params, query }) {
   const [data, all] = await Promise.all([api(`/franchises/${encodeURIComponent(params.id)}`), api('/franchises')]);
   const { franchise } = data;
   setTitle(`Edit ${franchise.name}`);
@@ -90,6 +93,9 @@ export async function adminFranchiseEditor({ params }) {
   // Details form
   const name = h('input', { class: 'input', maxlength: '120', value: franchise.name });
   const description = h('textarea', { class: 'input textarea', rows: '3', maxlength: '2000' }, franchise.description);
+  const tagline = h('input', { class: 'input', maxlength: '160', value: franchise.tagline, placeholder: 'One short line under the name' });
+  const backdrop = h('input', { class: 'input', type: 'url', maxlength: '1000', value: franchise.backdropUrl || '', placeholder: 'https://… (a wide picture; shown blurred behind the title)' });
+  const backdropPreview = imagePreview(backdrop, { label: 'Background preview' });
   const parent = parentSelect(all.franchises, franchise.parentId, franchise.id);
   const detailsMsg = h('div', { class: 'form-message' });
   const saveDetails = h('button', { type: 'submit', class: 'btn btn--accent' }, 'Save details');
@@ -200,10 +206,13 @@ export async function adminFranchiseEditor({ params }) {
   });
 
   drawList();
+  const fresh = query?.get('new') === '1' && !own.length;
+  const fill = await fillSection(data, { fresh });
   return h(
     'div',
     { class: 'admin-page' },
     adminHead(franchise.name, data.ancestors.length ? `Part of ${data.ancestors.map((a) => a.name).join(' › ')}` : 'Top-level franchise', { href: '/admin/franchises', label: 'Franchises' }),
+    fresh ? fill : null,
     h(
       'form',
       {
@@ -212,7 +221,10 @@ export async function adminFranchiseEditor({ params }) {
           e.preventDefault();
           busy(saveDetails, async () => {
             try {
-              await api(`/admin/franchises/${franchise.id}`, { method: 'PATCH', body: { name: name.value, description: description.value, parentId: parent.value || null } });
+              await api(`/admin/franchises/${franchise.id}`, {
+                method: 'PATCH',
+                body: { name: name.value, description: description.value, tagline: tagline.value, backdropUrl: backdrop.value.trim() || null, parentId: parent.value || null },
+              });
               toast('Saved');
               detailsMsg.replaceChildren();
             } catch (error) {
@@ -222,7 +234,9 @@ export async function adminFranchiseEditor({ params }) {
         },
       },
       h('div', { class: 'field-row' }, field('Name', name), field('Part of', parent)),
+      field('Tagline', tagline),
       field('Description', description),
+      h('div', { class: 'backdrop-field' }, field('Background picture', backdrop, 'Leave empty to use a blurred collage of the posters.'), backdropPreview.el),
       detailsMsg,
       h('div', { class: 'form-actions form-actions--split' }, remove, h('div', { class: 'form-actions' }, h('a', { class: 'btn btn--ghost', href: `/franchise/${franchise.id}` }, 'View page'), saveDetails)),
     ),
@@ -244,5 +258,7 @@ export async function adminFranchiseEditor({ params }) {
           )
         : null,
     ),
+    listsSection(data),
+    fresh ? null : fill,
   );
 }

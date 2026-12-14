@@ -1,7 +1,8 @@
 // Tags and the configurable shelves on the home page and the Movies / TV / Games pages.
 import { many, one, run, transaction } from '../db.js';
 import { badRequest, notFound } from '../lib/errors.js';
-import { NEW_FOR_DAYS, listCards } from './catalog.js';
+import { listCards } from './catalog.js';
+import { badgeSettings } from './settings.js';
 import { franchiseItemIdsSql } from './franchises.js';
 
 export const PAGES = ['home', 'movie', 'show', 'game'];
@@ -20,12 +21,19 @@ const IN_PROGRESS = `(ui.status = 'in_progress'
 export const SHELF_KINDS = {
   continue: { label: 'Continue watching / playing (personal)', personal: true, where: IN_PROGRESS, orderBy: 'ui.updated_at DESC NULLS LAST, i.title' },
   feed: { label: 'Activity from people you follow', personal: true, noItems: true },
+  // $3 comes from the badge settings: how many days "New" lasts / how far ahead "Soon" reaches (0 = any).
   new: {
-    label: `New releases (out in the last ${NEW_FOR_DAYS} days)`,
-    where: `i.release_date BETWEEN current_date - ${NEW_FOR_DAYS} AND current_date`,
+    label: 'New releases (as long as the "New" badge lasts)',
+    param: (b) => b.newDays,
+    where: 'i.release_date BETWEEN current_date - $3::int AND current_date',
     orderBy: 'i.release_date DESC, i.title',
   },
-  upcoming: { label: 'Coming soon (not out yet)', where: 'i.release_date > current_date', orderBy: 'i.release_date, i.title' },
+  upcoming: {
+    label: 'Coming soon (not out yet)',
+    param: (b) => b.soonDays,
+    where: 'i.release_date > current_date AND ($3::int = 0 OR i.release_date <= current_date + $3::int)',
+    orderBy: 'i.release_date, i.title',
+  },
   popular: {
     label: 'Popular (most activity lately, then the "Popular" tag)',
     where: `(i.release_date IS NULL OR i.release_date <= current_date) AND (${BUZZ} > 0 OR ${POPULAR_TAG})`,
@@ -70,6 +78,7 @@ async function shelvesFor(page) {
 export async function getPageShelves(page, userId) {
   if (!PAGES.includes(page)) throw notFound('Unknown page.');
   const shelves = await shelvesFor(page);
+  const badges = await badgeSettings();
   return Promise.all(
     shelves
       .filter((s) => SHELF_KINDS[s.kind] && (!SHELF_KINDS[s.kind].personal || userId))
@@ -80,7 +89,7 @@ export async function getPageShelves(page, userId) {
         const items = await listCards({
           userId,
           where: `($2::text IS NULL OR i.type = $2) AND (${kind.where || 'TRUE'})`,
-          params: kind.needs ? [itemType, s.tagId ?? s.franchiseId] : [itemType],
+          params: kind.needs ? [itemType, s.tagId ?? s.franchiseId] : kind.param ? [itemType, kind.param(badges)] : [itemType],
           orderBy: kind.orderBy,
           limit: SHELF_SIZE,
         });

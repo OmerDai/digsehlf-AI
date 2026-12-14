@@ -12,6 +12,9 @@ import { importItem, refreshItem, searchSource, sourceFor, sourceStatus } from '
 import { hashPassword } from '../auth.js';
 import { logImport, listImportLog } from '../services/import-log.js';
 import * as franchises from '../services/franchises.js';
+import * as ai from '../services/ai.js';
+import * as tmdb from '../services/sources/tmdb.js';
+import { badgeSettings, saveBadgeSettings } from '../services/settings.js';
 import * as shelves from '../services/shelves.js';
 import * as support from '../services/support.js';
 
@@ -26,7 +29,7 @@ adminRoutes.get('/overview', async (req, res) => {
       (SELECT count(*) FROM items WHERE type = 'game') AS games,
       (SELECT count(*) FROM people) AS people,
       (SELECT count(*) FROM users) AS users`);
-  res.json({ counts, sources: sourceStatus(), crewRoles: CREW_ROLES, lastAutoRefresh: await lastAutoRefresh() });
+  res.json({ counts, sources: { ...sourceStatus(), ai: ai.isConfigured() }, crewRoles: CREW_ROLES, lastAutoRefresh: await lastAutoRefresh() });
 });
 
 adminRoutes.post('/auto-refresh', async (req, res) => {
@@ -303,6 +306,79 @@ adminRoutes.put('/franchises/:id/items', async (req, res) => {
   const id = idParam(req.params.id, 'Franchise');
   await franchises.setFranchiseItems(id, req.body.itemIds);
   res.json(await franchises.getFranchise(id, null));
+});
+
+// Lists: release order, top rated, phases…
+adminRoutes.post('/franchises/:id/lists', async (req, res) => {
+  const id = idParam(req.params.id, 'Franchise');
+  const listId = await franchises.createList(id, req.body);
+  res.status(201).json({ listId, ...(await franchises.getFranchise(id, null)) });
+});
+
+adminRoutes.put('/franchises/:id/lists/order', async (req, res) => {
+  const id = idParam(req.params.id, 'Franchise');
+  await franchises.orderLists(id, req.body.listIds);
+  res.json(await franchises.getFranchise(id, null));
+});
+
+adminRoutes.patch('/franchise-lists/:listId', async (req, res) => {
+  await franchises.updateList(idParam(req.params.listId, 'List'), req.body);
+  res.json({ ok: true });
+});
+
+adminRoutes.put('/franchise-lists/:listId/items', async (req, res) => {
+  const franchiseId = await franchises.setListItems(idParam(req.params.listId, 'List'), req.body.entries);
+  res.json(await franchises.getFranchise(franchiseId, null));
+});
+
+adminRoutes.delete('/franchise-lists/:listId', async (req, res) => {
+  await franchises.deleteList(idParam(req.params.listId, 'List'));
+  res.json({ ok: true });
+});
+
+// Which helpers are available (the editor greys out the ones that aren't).
+adminRoutes.get('/franchise-tools', (req, res) => {
+  res.json({ tmdb: tmdb.isConfigured(), ai: ai.isConfigured() });
+});
+
+// Fill from a TMDB collection: overview, backdrop and every movie in it.
+adminRoutes.get('/tmdb/collections', async (req, res) => {
+  const q = text(req.query.q, 'Search', { required: true, max: 200 });
+  res.json({ results: await tmdb.searchCollections(q) });
+});
+
+adminRoutes.post('/franchises/:id/collection', async (req, res) => {
+  const id = idParam(req.params.id, 'Franchise');
+  const collectionId = String(req.body.collectionId ?? '');
+  if (!/^\d{1,10}$/.test(collectionId)) throw badRequest('Pick a TMDB collection.');
+  const collection = await tmdb.fetchCollection(collectionId);
+  const summary = await franchises.fillFromCollection(id, collection, importItem);
+  for (const added of summary.imported) {
+    await logImport({ adminId: req.user.id, action: 'import', itemId: added.itemId, itemType: 'movie', title: added.title, details: { source: 'tmdb', via: 'collection', collection: collection.name } });
+  }
+  res.json({ summary, ...(await franchises.getFranchise(id, null)) });
+});
+
+// The AI helper: a draft to review, then apply the parts you want.
+adminRoutes.post('/franchises/:id/ai-draft', async (req, res) => {
+  const id = idParam(req.params.id, 'Franchise');
+  const instructions = text(req.body.instructions, 'Instructions', { max: 1000 }) ?? '';
+  res.json(await ai.draftFranchise(id, instructions));
+});
+
+adminRoutes.post('/franchises/:id/apply', async (req, res) => {
+  const id = idParam(req.params.id, 'Franchise');
+  await franchises.applyDraft(id, req.body);
+  res.json(await franchises.getFranchise(id, null));
+});
+
+// ── Site settings ───────────────────────────────────────────────────────
+adminRoutes.get('/settings/badges', async (req, res) => {
+  res.json({ badges: await badgeSettings() });
+});
+
+adminRoutes.put('/settings/badges', async (req, res) => {
+  res.json({ badges: await saveBadgeSettings(req.body) });
 });
 
 // ── Users ───────────────────────────────────────────────────────────────

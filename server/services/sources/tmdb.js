@@ -168,3 +168,30 @@ export async function listIds(type, list, count) {
   }
   return ids;
 }
+
+// Collections: TMDB's groups of movies in a series ("The Lord of the Rings Collection").
+// Used to fill a franchise: its overview, a wide backdrop and the movies in it.
+
+export async function searchCollections(query) {
+  const data = await tmdb('/search/collection', { query, include_adult: 'false' });
+  return (data.results || []).slice(0, 12).map((c) => ({
+    sourceId: String(c.id),
+    name: c.name,
+    overview: c.overview || '',
+    posterUrl: image(c.poster_path, 'w342'),
+    backdropUrl: image(c.backdrop_path, 'w780'),
+  }));
+}
+
+export async function fetchCollection(id) {
+  const c = await tmdb(`/collection/${encodeURIComponent(id)}`);
+  return {
+    sourceId: String(c.id),
+    name: c.name,
+    overview: c.overview || '',
+    backdropUrl: image(c.backdrop_path, 'original'),
+    parts: (c.parts || [])
+      .map((p) => ({ sourceId: String(p.id), title: p.title, releaseDate: p.release_date || null }))
+      .sort((a, b) => (a.releaseDate || '9999').localeCompare(b.releaseDate || '9999')),
+  };
+}

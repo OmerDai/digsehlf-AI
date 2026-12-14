@@ -47,7 +47,7 @@ function myLine(item) {
  */
 export function posterCard(item, { caption, badge, actions, dim } = {}) {
   const list = facts(item).filter(Boolean);
-  const release = item.badge ? h('span', { class: `card-release card-release--${item.badge}` }, BADGE_TEXT[item.badge]) : null;
+  const release = item.badge ? h('span', { class: `card-release card-release--${item.badge}` }, item.badgeLabel || BADGE_TEXT[item.badge]) : null;
   return h(
     'article',
     { class: `card type-${item.type}${dim ? ' is-done' : ''}` },

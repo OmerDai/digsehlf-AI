@@ -6,6 +6,7 @@ import { SORTS, countItems, getItemDetail, getPerson, listCards } from '../servi
 import { getTracking } from '../services/tracking.js';
 import { franchisesOfItem } from '../services/franchises.js';
 import { itemTags } from '../services/shelves.js';
+import { enrichCreditsOf } from '../services/people.js';
 
 export const catalogRoutes = Router();
 
@@ -33,6 +34,8 @@ catalogRoutes.get('/items/:id', async (req, res) => {
   const detail = await getItemDetail(itemId);
   const [tracking, franchises, tags] = await Promise.all([getTracking(itemId, req.user?.id ?? null), franchisesOfItem(itemId), itemTags(itemId)]);
   res.json({ ...detail, ...tracking, franchises, tags });
+  // Fetch the cast's awards and nationality now, so their pages open complete.
+  enrichCreditsOf(itemId).catch((error) => console.error(`Could not queue people of item #${itemId}: ${error.message}`));
 });
 
 catalogRoutes.get('/people/:id', async (req, res) => {

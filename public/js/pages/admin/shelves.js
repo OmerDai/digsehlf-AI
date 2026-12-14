@@ -1,11 +1,12 @@
 // /admin/shelves — which rows appear on Home, Movies, TV Shows and Games, in
-// what order. Also: the list of tags (rename / delete).
+// what order. Also: the release badges ("New" / "Soon": how long they last,
+// what they say) and the list of tags (rename / delete).
 import { api } from '../../api.js';
 import { h, icon, replace } from '../../dom.js';
 import { TYPE_PATH, plural } from '../../format.js';
 import { setTitle } from '../../router.js';
 import { busy, confirmDialog, inlineMessage, toast } from '../../ui.js';
-import { adminHead } from './common.js';
+import { adminHead, field } from './common.js';
 
 const PAGES = { home: 'Home', movie: 'Movies', show: 'TV Shows', game: 'Video Games' };
 const DEFAULT_TITLES = {
@@ -157,7 +158,86 @@ export async function adminShelves({ query }) {
     adminHead('Pages & shelves', 'Choose the rows on each page and their order. Empty shelves are hidden automatically; personal ones (continue, feed) only show to logged-in members.'),
     pills,
     h('section', { class: 'glass editor-section' }, h('div', { class: 'section-head' }, h('h2', {}, `${PAGES[page]} page`), h('a', { class: 'see-all', href: page === 'home' ? '/' : TYPE_PATH[page] }, 'View page →')), listEl, message, h('div', { class: 'form-actions form-actions--split' }, add, h('div', { class: 'form-actions' }, status, save))),
+    await badgesSection(),
     tagsSection(data.tags),
+  );
+}
+
+/** The "New" and "Soon" badges on poster cards, and the matching shelves. */
+async function badgesSection() {
+  const { badges } = await api('/admin/settings/badges');
+  const toggle = (on, label) => h('input', { type: 'checkbox', checked: on, 'aria-label': label });
+  const number = (value, min, max, label) => h('input', { class: 'input input--small', type: 'number', min: String(min), max: String(max), step: '1', value: String(value), 'aria-label': label });
+  const text = (value, label) => h('input', { class: 'input input--small', maxlength: '16', value, 'aria-label': label });
+
+  const newOn = toggle(badges.newEnabled, 'Show the New badge');
+  const newDays = number(badges.newDays, 1, 730, 'Days a title stays new');
+  const newLabel = text(badges.newLabel, 'New badge text');
+  const soonOn = toggle(badges.soonEnabled, 'Show the Soon badge');
+  const soonDays = number(badges.soonDays, 0, 3650, 'Days before release the Soon badge appears (0 = any time)');
+  const soonLabel = text(badges.soonLabel, 'Soon badge text');
+  const message = h('div', { class: 'form-message' });
+  const save = h('button', { type: 'submit', class: 'btn btn--accent' }, 'Save badges');
+
+  const previewNew = h('span', { class: 'card-release card-release--new badge-preview' });
+  const previewSoon = h('span', { class: 'card-release card-release--soon badge-preview' });
+  const preview = () => {
+    previewNew.textContent = newLabel.value.trim() || 'New';
+    previewSoon.textContent = soonLabel.value.trim() || 'Soon';
+    previewNew.classList.toggle('is-off', !newOn.checked);
+    previewSoon.classList.toggle('is-off', !soonOn.checked);
+  };
+  for (const el of [newOn, newLabel, soonOn, soonLabel]) el.addEventListener('input', preview);
+  preview();
+
+  return h(
+    'form',
+    {
+      class: 'glass editor-section form-fields',
+      onsubmit: (e) => {
+        e.preventDefault();
+        busy(save, async () => {
+          try {
+            await api('/admin/settings/badges', {
+              method: 'PUT',
+              body: {
+                newEnabled: newOn.checked,
+                newDays: Number(newDays.value),
+                newLabel: newLabel.value,
+                soonEnabled: soonOn.checked,
+                soonDays: Number(soonDays.value),
+                soonLabel: soonLabel.value,
+              },
+            });
+            inlineMessage(message, 'Saved. Cards and the “New releases” / “Coming soon” shelves follow these now.', 'success');
+          } catch (error) {
+            inlineMessage(message, error.message);
+          }
+        });
+      },
+    },
+    h('h2', {}, 'Release badges'),
+    h('p', { class: 'muted' }, 'The little badge on a poster. “New” also decides what the New releases shelf shows; “Soon” decides the Coming soon shelf.'),
+    h(
+      'div',
+      { class: 'badge-settings' },
+      h(
+        'div',
+        { class: 'badge-setting' },
+        h('label', { class: 'badge-setting-head' }, newOn, h('b', {}, 'New'), previewNew),
+        field('Stays for (days after release)', newDays),
+        field('Text', newLabel),
+      ),
+      h(
+        'div',
+        { class: 'badge-setting' },
+        h('label', { class: 'badge-setting-head' }, soonOn, h('b', {}, 'Soon'), previewSoon),
+        field('Shows from (days before release)', soonDays, '0 = for every title with a future date'),
+        field('Text', soonLabel),
+      ),
+    ),
+    message,
+    h('div', { class: 'form-actions' }, save),
   );
 }
 

@@ -1,38 +1,41 @@
 // Draws the shelves an admin set up for a page (home, movies, shows, games).
 import { api } from '../api.js';
-import { h } from '../dom.js';
+import { h, icon } from '../dom.js';
 import { TYPE_PATH, TYPE_PLURAL } from '../format.js';
 import { state } from '../state.js';
 import { posterGrid } from '../pages/browse.js';
 import { shelf, showBadge } from './card.js';
-import { feedPost } from './feed.js';
+import { feedRow, suggestionsBox } from './feed.js';
 
+/**
+ * The feed on the home page: a framed panel with the latest activity of the
+ * people you follow (scrolls inside), and people to follow on the side.
+ */
 async function feedShelf(s) {
   if (!state.user) return null;
-  const feed = await api('/me/feed?limit=10').catch(() => null);
+  const [feed, side] = await Promise.all([api('/me/feed?limit=20').catch(() => null), suggestionsBox().catch(() => null)]);
   if (!feed) return null;
-  const head = h(
-    'div',
-    { class: 'section-head' },
-    h('h2', {}, h('span', { class: 'spine-dot', 'aria-hidden': 'true' }), s.title),
-    h('a', { class: 'see-all', href: '/feed' }, 'Open feed', h('span', { 'aria-hidden': 'true' }, ' →')),
-  );
-  const posts = feed.entries.map((e) => feedPost(e, { compact: true })).filter(Boolean);
-  if (!posts.length) {
-    return h(
-      'section',
-      { class: 'shelf shelf--feed' },
-      head,
-      h(
+  const rows = feed.entries.map(feedRow).filter(Boolean);
+  const body = rows.length
+    ? h('ol', { class: 'feed-panel-list' }, rows)
+    : h(
         'div',
-        { class: 'shelf-empty feed-empty' },
-        feed.following
-          ? 'Nothing new from the people you follow yet.'
-          : ['Follow people to see what they watch, play and review here. ', h('a', { href: '/feed' }, 'Find people to follow')],
-      ),
-    );
-  }
-  return h('section', { class: 'shelf shelf--feed' }, head, h('div', { class: 'feed-row' }, posts));
+        { class: 'feed-panel-empty' },
+        h('span', { class: 'feed-panel-empty-icon', 'aria-hidden': 'true' }, icon('users')),
+        h('p', {}, feed.following ? 'Nothing new from the people you follow yet.' : 'Follow people to see what they watch, play and review here.'),
+        feed.following ? null : h('a', { class: 'btn btn--small btn--accent', href: '/feed' }, 'Find people to follow'),
+      );
+  return h(
+    'section',
+    { class: 'shelf feed-panel glass', 'aria-label': s.title },
+    h(
+      'header',
+      { class: 'feed-panel-head' },
+      h('h2', {}, h('span', { class: 'feed-panel-pulse', 'aria-hidden': 'true' }), s.title),
+      h('a', { class: 'see-all', href: '/feed' }, 'Open feed', h('span', { 'aria-hidden': 'true' }, ' →')),
+    ),
+    h('div', { class: `feed-panel-grid${side ? '' : ' is-single'}` }, h('div', { class: 'feed-panel-scroll' }, body), side),
+  );
 }
 
 function shelfHref(s) {

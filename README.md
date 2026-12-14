@@ -85,7 +85,9 @@ server/
     activity.js       the activity log behind the feed (kept in step with every change)
     social.js         profiles, follows, reviews, feed
     shelves.js        tags + the admin-configurable shelves of each page
-    franchises.js     franchises with parents (the MCU inside Marvel)
+    franchises.js     franchises with parents (the MCU inside Marvel), their lists, TMDB collection fill
+    ai.js             optional AI helper (Claude) that drafts a franchise for an admin to review
+    settings.js       admin settings, e.g. how long the "New" / "Soon" badges last
     search.js         site-wide search
     support.js        member ↔ team messages
     import-log.js     the import history
@@ -119,8 +121,16 @@ updated in place (matched by season + episode number), so nobody's progress is e
 - Ratings are 0–100. Clicking an emoji saves the middle of its range (🤩 95, 😍 82, 😊 67, 😐 50, 😕 30, 😡 10).
 - Titles that aren't out yet can't be rated or reviewed; that opens on release day.
 - Episodes you've watched can be rated 1–10. Up to 5 favorites per type show on your profile.
-- "New" (released in the last 60 days) and "Soon" badges come from the release date by themselves.
-- Nationality is "country of citizenship" from Wikidata — not the birthplace — and awards/nominations are counted there too.
+- "New" and "Soon" badges come from the release date. How long each lasts (60 days / any future date by default)
+  and their text are set in **Admin → Pages & shelves**; the New releases and Coming soon shelves follow the same settings.
+- Nationality is "country of citizenship" from Wikidata — not the birthplace. Awards and nominations come from there too,
+  with names and years (hover the counters on a person page). They're fetched in the background as soon as someone
+  opens a title, so a person's page is usually complete on the first visit.
+- A franchise page shows the **watch order** plus the admin's **lists**: automatic *Release order* and *Top rated*,
+  and hand-picked lists split into sections (e.g. MCU phases).
+- **Filling a franchise:** from a TMDB collection (imports the movies, overview and background picture), or with the
+  optional **AI helper**: with `ANTHROPIC_API_KEY` set, Claude drafts a description, tagline, watch order and lists.
+  Nothing is saved until an admin reviews the draft and applies the parts they want. Each draft is one paid API call.
 - Every change returns fresh data from the server, and the page re-draws from that ("the server is the truth").
 
 ### Security in short
@@ -140,7 +150,8 @@ updated in place (matched by season + episode number), so nobody's progress is e
 **Built:** catalog import (single and bulk) from TMDB/IGDB, item pages, tracking, ratings, watchlist, automatic updates;
 public profiles with stats (time per type), favorites and tabs; follows, reviews and a feed; site-wide search;
 franchises; tags and admin-chosen shelves for Home / Movies / TV Shows / Games; episode ratings 1–10;
-richer people pages; admin user management, support messages and import history.
+richer people pages; admin user management, support messages and import history; franchise lists (release order,
+top rated, phases), franchise artwork, TMDB collection fill and the AI draft helper; editable release badges.
 
 **Not built (decided against for now):** a **Delete item** button. Deleting a title also deletes everyone's progress,
 likes and ratings for it, so it needs a decision first.

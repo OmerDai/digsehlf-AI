@@ -22,6 +22,8 @@ export const config = {
   tmdbToken: process.env.TMDB_READ_TOKEN || '',
   igdbClientId: process.env.IGDB_CLIENT_ID || '',
   igdbClientSecret: process.env.IGDB_CLIENT_SECRET || '',
+  // Optional: turns on the AI helper that drafts franchise pages (Claude, by Anthropic).
+  anthropicApiKey: process.env.ANTHROPIC_API_KEY || '',
 
   // How often to look for ongoing shows / upcoming titles to refresh. 0 turns it off.
   autoRefreshHours: number('AUTO_REFRESH_HOURS', 6),

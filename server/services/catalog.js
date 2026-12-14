@@ -3,6 +3,7 @@
 import { many, one } from '../db.js';
 import { notFound } from '../lib/errors.js';
 import { enrichInBackground, needsEnrichment } from './people.js';
+import { badgeSettings, currentBadgeSettings } from './settings.js';
 import { deriveShowStatus } from './tracking.js';
 
 // "Available" episodes are the ones that have aired (or have no date).
@@ -60,18 +61,25 @@ export const SORTS = {
   added: 'i.created_at DESC, i.id DESC',
 };
 
-// A title counts as "new" for this many days after release.
-export const NEW_FOR_DAYS = 60;
-
 const today = () => new Date().toISOString().slice(0, 10);
 
-/** "new" shortly after release, "soon" before it, otherwise nothing. */
-export function badgeFor(releaseDate) {
+/**
+ * "new" shortly after release, "soon" before it, otherwise nothing.
+ * How long each lasts is set by an admin (see settings.js).
+ */
+export function badgeFor(releaseDate, settings = currentBadgeSettings()) {
   if (!releaseDate) return null;
   const now = today();
-  if (releaseDate > now) return 'soon';
-  const days = (Date.parse(now) - Date.parse(releaseDate)) / 86_400_000;
-  return days <= NEW_FOR_DAYS ? 'new' : null;
+  const days = (Date.parse(releaseDate) - Date.parse(now)) / 86_400_000; // > 0: in the future
+  if (days > 0) return settings.soonEnabled && (!settings.soonDays || days <= settings.soonDays) ? 'soon' : null;
+  return settings.newEnabled && -days <= settings.newDays ? 'new' : null;
+}
+
+/** The label shown on a card for a badge ("New", "Soon", or the admin's wording). */
+export function badgeLabel(badge, settings = currentBadgeSettings()) {
+  if (badge === 'new') return settings.newLabel;
+  if (badge === 'soon') return settings.soonLabel;
+  return null;
 }
 
 /** Turn a database row from CARD_SQL into the JSON a poster card needs. */
@@ -88,6 +96,7 @@ function toCard(row, userId) {
     tags: row.tags || [],
     badge: badgeFor(row.release_date),
   };
+  card.badgeLabel = badgeLabel(card.badge);
   if (row.type === 'show') {
     card.seasonCount = row.season_count ?? 0;
     card.episodeCount = row.episode_count ?? 0;
@@ -127,6 +136,7 @@ export async function listCards({ userId = null, where = 'TRUE', params = [], so
   orderBy ||= SORTS[sort] || SORTS.release;
   const safeLimit = Math.min(Math.max(Number(limit) || 60, 1), 200);
   const safeOffset = Math.max(Number(offset) || 0, 0);
+  await badgeSettings(); // make sure the cached badge settings are fresh
   const rows = await many(
     `${CARD_SQL} WHERE ${where} ORDER BY ${orderBy} LIMIT ${safeLimit} OFFSET ${safeOffset}`,
     [userId, ...params],
@@ -205,9 +215,16 @@ export async function getItemDetail(itemId) {
 export async function getPerson(personId, userId) {
   const person = await one('SELECT * FROM people WHERE id = $1', [personId]);
   if (!person) throw notFound('Person not found.');
-  // Missing bio / nationality / awards? Fetch them in the background; the page asks again shortly.
-  const updating = needsEnrichment(person);
-  if (updating) enrichInBackground(person.id);
+  // Missing bio / nationality / awards? Fetch them now, but don't keep the page waiting
+  // long: after a moment the page shows what we have and asks again shortly.
+  let updating = needsEnrichment(person);
+  if (updating) {
+    const done = enrichInBackground(person.id, { urgent: true }).then(() => true);
+    if (await Promise.race([done, new Promise((r) => setTimeout(() => r(false), 2500).unref())])) {
+      Object.assign(person, await one('SELECT * FROM people WHERE id = $1', [personId]));
+      updating = needsEnrichment(person);
+    }
+  }
 
   const credits = await many('SELECT item_id, kind, character, role FROM credits WHERE person_id = $1', [personId]);
   const itemIds = [...new Set(credits.map((c) => c.item_id))];
@@ -239,6 +256,7 @@ export async function getPerson(personId, userId) {
       knownFor: person.known_for,
       awardsWon: person.awards_won,
       awardNominations: person.award_nominations,
+      awardList: person.award_list || null,
       source: person.source,
       wikidataId: person.wikidata_id,
     },

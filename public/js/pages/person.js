@@ -1,12 +1,13 @@
 // /person/:id — photo, bio, birth, nationality, awards, and their titles.
 // Bio, nationality and awards may still be on their way (fetched in the
-// background on the first visit); the page then asks once more.
+// background); the page then asks again a few times until they arrive.
+// Hovering (or focusing) an award counter lists the awards; clicking opens them all.
 import { api } from '../api.js';
 import { posterCard } from '../components/card.js';
 import { h, icon, replace } from '../dom.js';
 import { formatDate, year } from '../format.js';
 import { setTitle } from '../router.js';
-import { personPhoto } from '../ui.js';
+import { openModal, personPhoto } from '../ui.js';
 
 function ageBetween(birthday, end) {
   const born = new Date(`${birthday}T00:00:00Z`);
@@ -26,8 +27,8 @@ function heroContent(person, works) {
       ? h(
           'div',
           { class: 'award-counters' },
-          h('div', { class: 'award-counter' }, h('span', { class: 'award-icon', 'aria-hidden': 'true' }, '🏆'), h('b', {}, String(person.awardsWon ?? 0)), h('span', {}, person.awardsWon === 1 ? 'award won' : 'awards won')),
-          h('div', { class: 'award-counter' }, h('span', { class: 'award-icon', 'aria-hidden': 'true' }, '🎖️'), h('b', {}, String(person.awardNominations ?? 0)), h('span', {}, person.awardNominations === 1 ? 'nomination' : 'nominations')),
+          awardCounter(person, 'won', '🏆', person.awardsWon, ['award won', 'awards won']),
+          awardCounter(person, 'nominated', '🎖️', person.awardNominations, ['nomination', 'nominations']),
         )
       : null;
   return [
@@ -53,6 +54,49 @@ function heroContent(person, works) {
         : null,
     ),
   ];
+}
+
+const POPOVER_SIZE = 8;
+
+function awardLine(a) {
+  return h(
+    'li',
+    { class: 'award-line' },
+    h('span', { class: 'award-year' }, a.year ? String(a.year) : '—'),
+    h('span', { class: 'award-name' }, a.name, a.work ? h('span', { class: 'award-work' }, ` · ${a.work}`) : null),
+  );
+}
+
+/** A counter like "🏆 3 awards won" that lists the awards on hover/focus and opens them all on click. */
+function awardCounter(person, kind, emoji, count, [one, many]) {
+  const list = person.awardList?.[kind] || [];
+  const label = count === 1 ? one : many;
+  const inner = [h('span', { class: 'award-icon', 'aria-hidden': 'true' }, emoji), h('b', {}, String(count ?? 0)), h('span', {}, label)];
+  if (!list.length) return h('div', { class: 'award-counter' }, inner);
+
+  const title = `${person.name}: ${kind === 'won' ? 'awards won' : 'nominations'}`;
+  const showAll = () =>
+    openModal({
+      title,
+      className: 'award-modal',
+      content: [
+        h('ul', { class: 'award-list' }, list.map(awardLine)),
+        count > list.length ? h('p', { class: 'muted' }, `Wikidata lists ${count}; ${count - list.length} have no English name yet.`) : null,
+      ],
+      actions: [{ label: 'Close', className: 'btn--ghost', value: true }],
+    });
+  const popId = `award-pop-${kind}`;
+  return h(
+    'div',
+    { class: 'award-wrap' },
+    h('button', { type: 'button', class: 'award-counter is-interactive', 'aria-describedby': popId, onclick: showAll }, inner),
+    h(
+      'div',
+      { class: 'award-pop glass', id: popId, role: 'tooltip' },
+      h('ul', { class: 'award-list' }, list.slice(0, POPOVER_SIZE).map(awardLine)),
+      h('p', { class: 'award-pop-foot muted' }, list.length > POPOVER_SIZE ? `+ ${list.length - POPOVER_SIZE} more — click to see all` : 'Click to open the list'),
+    ),
+  );
 }
 
 function bio(text) {
@@ -82,15 +126,20 @@ export async function personPage({ params }) {
 
   const hero = h('section', { class: 'person-hero glass' }, heroContent(person, works));
   if (data.updating) {
-    // Details are being looked up right now; fill them in when they arrive.
-    setTimeout(async () => {
+    // Details are being looked up right now; fill them in as soon as they arrive.
+    let tries = 0;
+    const poll = async () => {
+      tries += 1;
       try {
         const fresh = await api(`/people/${encodeURIComponent(params.id)}`);
-        if (hero.isConnected) replace(hero, heroContent(fresh.person, fresh.works));
+        if (!hero.isConnected) return;
+        replace(hero, heroContent(fresh.person, fresh.works));
+        if (fresh.updating && tries < 6) setTimeout(poll, 1000);
       } catch {
         /* keep what we have */
       }
-    }, 2500);
+    };
+    setTimeout(poll, 600);
   }
 
   return h(

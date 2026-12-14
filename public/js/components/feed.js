@@ -88,6 +88,44 @@ export function feedPost(entry, { compact = false } = {}) {
   );
 }
 
+/**
+ * One line of activity for the home feed panel: a small poster, who did what,
+ * the rating and the start of the review.
+ */
+export function feedRow(entry) {
+  if (!entry.item) return null;
+  const level = ratingLevel(entry.rating);
+  const who = entry.mine ? 'You' : entry.user.username;
+  const item = entry.item;
+  return h(
+    'li',
+    { class: `feed-item type-${item.type} kind-${entry.kind}` },
+    h('a', { class: 'feed-item-poster', href: `/item/${item.id}`, tabindex: '-1', 'aria-hidden': 'true' }, posterImage(item.posterUrl, item.title)),
+    h(
+      'div',
+      { class: 'feed-item-body' },
+      h(
+        'p',
+        { class: 'feed-item-line' },
+        entry.mine ? h('b', {}, who) : h('a', { class: 'post-user', href: `/u/${encodeURIComponent(entry.user.username)}` }, who),
+        ' ',
+        actionText(entry),
+        ' ',
+        h('a', { class: 'post-item-link', href: `/item/${item.id}` }, item.title),
+      ),
+      entry.review ? h('p', { class: 'feed-item-review' }, `“${entry.review}”`) : null,
+      h(
+        'p',
+        { class: 'feed-item-meta' },
+        level && (entry.kind === 'rated' || entry.kind === 'reviewed') ? h('span', { class: 'feed-item-score' }, `${level.emoji} ${entry.rating}`) : null,
+        h('span', { class: 'feed-item-type' }, TYPE_LABEL[item.type]),
+        h('span', {}, timeAgo(entry.createdAt)),
+      ),
+    ),
+    h('span', { class: 'post-icon', 'aria-hidden': 'true' }, icon(KIND_ICON[entry.kind] || 'check')),
+  );
+}
+
 /** "Follow" / "Following" button that updates itself. */
 export function followButton(username, following, { onChange, small = true } = {}) {
   let on = following;
