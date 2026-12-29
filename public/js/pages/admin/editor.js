@@ -8,8 +8,9 @@ import { busy, confirmDialog, inlineMessage, personPhoto, toast } from '../../ui
 import { adminHead, field, imagePreview } from './common.js';
 
 const SOURCE_NAME = { tmdb: 'TMDB', igdb: 'IGDB' };
+const hoursText = (min) => (min >= 120 ? `≈ ${Math.round(min / 6) / 10} hours. ` : '');
 
-export async function adminEditor({ params }) {
+export async function adminEditor({ params, query }) {
   const [initial, overview] = await Promise.all([api(`/items/${encodeURIComponent(params.id)}`), api('/admin/overview')]);
   let detail = initial;
   const item = () => detail.item;
@@ -19,6 +20,24 @@ export async function adminEditor({ params }) {
   const castEl = h('section', { class: 'glass editor-section' });
   const crewEl = h('section', { class: 'glass editor-section' });
   const episodesEl = item().type === 'show' ? h('section', { class: 'glass editor-section' }) : null;
+
+  // A length changed here is kept on refresh; this offers the way back to the source's value.
+  function lengthHelp(it) {
+    if (it.source === 'manual') return null;
+    if (!it.runtimeLocked) return `${hoursText(it.runtimeMinutes)}Changing it keeps your number, even when the title is refreshed.`;
+    const unlock = h('button', { type: 'button', class: 'link-btn' }, `Use ${SOURCE_NAME[it.source]}'s length again`);
+    unlock.addEventListener('click', () =>
+      busy(unlock, async () => {
+        try {
+          apply(await api(`/admin/items/${it.id}`, { method: 'PATCH', body: { runtimeLocked: false } }));
+          toast(`The next refresh takes the length from ${SOURCE_NAME[it.source]}`);
+        } catch (error) {
+          toast(error.message, 'error');
+        }
+      }),
+    );
+    return h('span', {}, `${hoursText(it.runtimeMinutes)}Fixed by hand, so refreshes keep it. `, unlock);
+  }
 
   function apply(fresh) {
     detail = { ...detail, ...fresh };
@@ -48,7 +67,7 @@ export async function adminEditor({ params }) {
           'div',
           { class: 'field-row' },
           field('Release date', h('input', { class: 'input', name: 'releaseDate', type: 'date', value: it.releaseDate || '' })),
-          field(it.type === 'game' ? 'Time to beat (minutes)' : it.type === 'show' ? 'Typical episode length (minutes)' : 'Runtime (minutes)', h('input', { class: 'input', name: 'runtimeMinutes', type: 'number', min: '0', value: it.runtimeMinutes ?? '' })),
+          field(it.type === 'game' ? 'Time to beat (minutes)' : it.type === 'show' ? 'Typical episode length (minutes)' : 'Runtime (minutes)', h('input', { class: 'input', name: 'runtimeMinutes', type: 'number', min: '0', value: it.runtimeMinutes ?? '' }), lengthHelp(it)),
         ),
         field('Description', h('textarea', { class: 'input textarea', name: 'description', rows: '5', maxlength: '5000' }, it.description || '')),
         field('Poster URL', poster),
@@ -348,7 +367,7 @@ export async function adminEditor({ params }) {
   return h(
     'div',
     { class: 'admin-page editor' },
-    adminHead(item().title, `${TYPE_LABEL[item().type]}${item().releaseDate ? ` · ${formatDate(item().releaseDate)}` : ''}`, { href: '/admin/items', label: 'Edit items' }),
+    adminHead(item().title, `${TYPE_LABEL[item().type]}${item().releaseDate ? ` · ${formatDate(item().releaseDate)}` : ''}`, query?.get('from') === 'checks' ? { href: '/admin/checks', label: 'Length check' } : { href: '/admin/items', label: 'Edit items' }),
     detailsEl,
     tagsEl,
     h('div', { class: 'editor-columns' }, castEl, crewEl),

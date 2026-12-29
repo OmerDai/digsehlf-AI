@@ -102,7 +102,9 @@ async function save({ source, sourceId, data }) {
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, now())
        ON CONFLICT (source, type, source_id) WHERE source_id IS NOT NULL DO UPDATE SET
          title = EXCLUDED.title, release_date = EXCLUDED.release_date,
-         runtime_minutes = coalesce(EXCLUDED.runtime_minutes, items.runtime_minutes),
+         -- A length an admin fixed by hand stays (see runtime_locked).
+         runtime_minutes = CASE WHEN items.runtime_locked THEN items.runtime_minutes
+                                ELSE coalesce(EXCLUDED.runtime_minutes, items.runtime_minutes) END,
          description = EXCLUDED.description,
          poster_url = coalesce(EXCLUDED.poster_url, items.poster_url),
          studio = coalesce(EXCLUDED.studio, items.studio),

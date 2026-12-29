@@ -12,6 +12,7 @@ import { browsePage } from './pages/browse.js';
 import { homePage } from './pages/home.js';
 import { itemPage } from './pages/item.js';
 import { adminFranchiseEditor, adminFranchises } from './pages/admin/franchises.js';
+import { adminChecks } from './pages/admin/checks.js';
 import { adminHistory } from './pages/admin/history.js';
 import { adminShelves } from './pages/admin/shelves.js';
 import { adminUsers } from './pages/admin/users.js';
@@ -60,6 +61,7 @@ route('/admin/users', adminUsers, { auth: true, admin: true });
 route('/admin/support', adminSupportPage, { auth: true, admin: true });
 route('/admin/support/:id', adminSupportThreadPage, { auth: true, admin: true });
 route('/admin/history', adminHistory, { auth: true, admin: true });
+route('/admin/checks', adminChecks, { auth: true, admin: true });
 setNotFound(notFoundPage);
 
 // ── Top bar: search, then "Log in" or an avatar with a menu ──

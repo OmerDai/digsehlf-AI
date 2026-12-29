@@ -61,6 +61,7 @@ export async function adminDashboard() {
       section('/admin/new-item', 'plus', 'Add manually', "For titles the online sources don't have."),
       section('/admin/new-person', 'user', 'Add a person', 'Add someone to credit in a cast or crew.'),
       section('/admin/shelves', 'grid', 'Pages & shelves', 'Choose which rows appear on Home, Movies, TV Shows and Games — and their order. How long “New” and “Soon” badges last. Tags.'),
+      section('/admin/checks', 'clock', overview.lengthFlags ? `Length check · ${overview.lengthFlags} to look at` : 'Length check', 'Titles much longer than usual for their type — often a wrong import, like a game listed at 900 hours.'),
       section('/admin/franchises', 'layers', 'Franchises', 'Group titles into franchises (like the MCU inside Marvel) in watch order.'),
       section('/admin/users', 'users', 'Users', 'See every member, add or remove accounts and choose who is an admin.'),
       section('/admin/support', 'mail', badges.adminInbox ? `Messages · ${badges.adminInbox} new` : 'Messages', 'Problems and questions sent by members. Reply as the DigShelf team.'),

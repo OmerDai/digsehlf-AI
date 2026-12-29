@@ -810,3 +810,69 @@ describe('admin: users, support and history', () => {
     assert.equal((await admin('GET', '/admin/import-log?action=refresh')).data.entries.every((e) => e.action === 'refresh'), true);
   });
 });
+
+describe('admin: data checks', () => {
+  test('the length check flags titles much longer than usual, and remembers fixes', async () => {
+    assert.equal((await alice('GET', '/admin/checks/length')).status, 403);
+    assert.equal((await admin('GET', '/admin/checks/length?factor=7')).status, 400);
+
+    // Six ordinary games and one whose time to beat is clearly wrong (1,000 hours).
+    const add = async (title, runtimeMinutes) => (await admin('POST', '/admin/items', { type: 'game', title, runtimeMinutes })).data.itemId;
+    for (let n = 1; n <= 6; n++) await add(`Ordinary Game ${n}`, 600 + n * 30);
+    const broken = await add('Broken Game', 60000);
+
+    let r = await admin('GET', '/admin/checks/length');
+    assert.equal(r.status, 200);
+    assert.equal(r.data.factor, 3);
+    const { median, average, count } = r.data.stats.game;
+    assert.ok(median <= 1800 && average > median, 'the median ignores the outlier, the average does not');
+    assert.ok(count >= 7);
+    const flag = r.data.flagged.find((f) => f.id === broken);
+    assert.equal(flag.title, 'Broken Game');
+    assert.equal(flag.runtimeMinutes, 60000);
+    assert.ok(flag.ratio >= 30);
+    assert.equal(r.data.flagged[0].id, broken, 'the worst one comes first');
+    assert.ok(!r.data.flagged.some((f) => f.title.startsWith('Ordinary Game')));
+    assert.ok((await admin('GET', '/admin/overview')).data.lengthFlags >= 1);
+
+    // "It's correct" hides it, until its length changes.
+    assert.equal((await admin('POST', `/admin/checks/length/${broken}/ok`)).status, 200);
+    r = await admin('GET', '/admin/checks/length');
+    assert.ok(!r.data.flagged.some((f) => f.id === broken));
+    assert.equal(r.data.okCount, 1);
+    await admin('PATCH', `/admin/items/${broken}`, { runtimeMinutes: 59000 });
+    assert.ok((await admin('GET', '/admin/checks/length')).data.flagged.some((f) => f.id === broken));
+    await admin('POST', `/admin/checks/length/${broken}/ok`);
+    await admin('POST', '/admin/checks/length/reset');
+    r = await admin('GET', '/admin/checks/length');
+    assert.equal(r.data.okCount, 0);
+    assert.ok(r.data.flagged.some((f) => f.id === broken));
+
+    // Fixing the length takes the title off the list.
+    await admin('PATCH', `/admin/items/${broken}`, { runtimeMinutes: 700 });
+    assert.ok(!(await admin('GET', '/admin/checks/length')).data.flagged.some((f) => f.id === broken));
+  });
+
+  test('a length fixed by hand survives a refresh from the source', async () => {
+    // The fake IGDB says 30 hours. Set it by hand, then refresh.
+    let r = await admin('PATCH', `/admin/items/${ids.game}`, { runtimeMinutes: 900 });
+    assert.equal(r.data.item.runtimeMinutes, 900);
+    assert.equal(r.data.item.runtimeLocked, true);
+    r = await admin('POST', `/admin/items/${ids.game}/refresh`);
+    assert.equal(r.data.detail.item.runtimeMinutes, 900);
+
+    // Saving other details doesn't lock or unlock anything.
+    r = await admin('PATCH', `/admin/items/${ids.game}`, { description: 'Edited again.' });
+    assert.equal(r.data.item.runtimeLocked, true);
+
+    // "Use IGDB's length again": the next refresh takes the source's value.
+    r = await admin('PATCH', `/admin/items/${ids.game}`, { runtimeLocked: false });
+    assert.equal(r.data.item.runtimeLocked, false);
+    r = await admin('POST', `/admin/items/${ids.game}/refresh`);
+    assert.equal(r.data.detail.item.runtimeMinutes, 1800);
+
+    // Re-saving the same number (as the editor's form can) doesn't lock it.
+    r = await admin('PATCH', `/admin/items/${ids.game}`, { runtimeMinutes: 1800 });
+    assert.equal(r.data.item.runtimeLocked, false);
+  });
+});

@@ -88,6 +88,7 @@ server/
     franchises.js     franchises with parents (the MCU inside Marvel), their lists, TMDB collection fill
     ai.js             optional AI helper (Claude) that drafts a franchise for an admin to review
     settings.js       admin settings, e.g. how long the "New" / "Soon" badges last
+    data-checks.js    finds imported data that looks wrong (titles far longer than usual)
     search.js         site-wide search
     support.js        member ↔ team messages
     import-log.js     the import history
@@ -131,6 +132,11 @@ updated in place (matched by season + episode number), so nobody's progress is e
 - **Filling a franchise:** from a TMDB collection (imports the movies, overview and background picture), or with the
   optional **AI helper**: with `ANTHROPIC_API_KEY` set, Claude drafts a description, tagline, watch order and lists.
   Nothing is saved until an admin reviews the draft and applies the parts they want. Each draft is one paid API call.
+- **Length check** (Admin → Length check): imports aren't reviewed by a person, so a wrong time to beat or runtime
+  can slip in. The page lists titles longer than 3× (or 2×, 5×, 10×) the *usual* length of their type, the median,
+  which a few broken titles can't pull up. For shows the length is the typical episode. Fix a title in the editor or
+  mark it as correct; a title marked correct comes back if its length changes. A length an admin changes by hand is
+  kept when the title is refreshed, until they choose "Use IGDB's/TMDB's length again".
 - Every change returns fresh data from the server, and the page re-draws from that ("the server is the truth").
 
 ### Security in short
@@ -151,7 +157,8 @@ updated in place (matched by season + episode number), so nobody's progress is e
 public profiles with stats (time per type), favorites and tabs; follows, reviews and a feed; site-wide search;
 franchises; tags and admin-chosen shelves for Home / Movies / TV Shows / Games; episode ratings 1–10;
 richer people pages; admin user management, support messages and import history; franchise lists (release order,
-top rated, phases), franchise artwork, TMDB collection fill and the AI draft helper; editable release badges.
+top rated, phases), franchise artwork, TMDB collection fill and the AI draft helper; editable release badges;
+a length check that flags titles much longer than usual.
 
 **Not built (decided against for now):** a **Delete item** button. Deleting a title also deletes everyone's progress,
 likes and ratings for it, so it needs a decision first.

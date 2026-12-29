@@ -196,6 +196,7 @@ export async function getItemDetail(itemId) {
       title: item.title,
       releaseDate: item.release_date,
       runtimeMinutes: item.runtime_minutes,
+      runtimeLocked: item.runtime_locked,
       description: item.description,
       posterUrl: item.poster_url,
       studio: item.studio,

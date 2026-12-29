@@ -12,6 +12,7 @@ import { importItem, refreshItem, searchSource, sourceFor, sourceStatus } from '
 import { hashPassword } from '../auth.js';
 import { logImport, listImportLog } from '../services/import-log.js';
 import * as franchises from '../services/franchises.js';
+import * as checks from '../services/data-checks.js';
 import * as ai from '../services/ai.js';
 import * as tmdb from '../services/sources/tmdb.js';
 import { badgeSettings, saveBadgeSettings } from '../services/settings.js';
@@ -29,7 +30,13 @@ adminRoutes.get('/overview', async (req, res) => {
       (SELECT count(*) FROM items WHERE type = 'game') AS games,
       (SELECT count(*) FROM people) AS people,
       (SELECT count(*) FROM users) AS users`);
-  res.json({ counts, sources: { ...sourceStatus(), ai: ai.isConfigured() }, crewRoles: CREW_ROLES, lastAutoRefresh: await lastAutoRefresh() });
+  res.json({
+    counts,
+    sources: { ...sourceStatus(), ai: ai.isConfigured() },
+    crewRoles: CREW_ROLES,
+    lastAutoRefresh: await lastAutoRefresh(),
+    lengthFlags: await checks.lengthCheckCount(),
+  });
 });
 
 adminRoutes.post('/auto-refresh', async (req, res) => {
@@ -83,6 +90,7 @@ function readItemFields(body, { partial = false } = {}) {
   if (has('description')) fields.description = text(body.description, 'Description', { max: 5000 }) ?? '';
   if (has('posterUrl')) fields.poster_url = url(body.posterUrl, 'Poster URL');
   if (has('studio')) fields.studio = text(body.studio, 'Studio', { max: 300 });
+  if (partial && body.runtimeLocked === false) fields.runtime_locked = false; // "use the source's length again"
   return fields;
 }
 
@@ -120,8 +128,12 @@ adminRoutes.patch('/items/:id', async (req, res) => {
   const fields = readItemFields(req.body, { partial: true });
   const keys = Object.keys(fields);
   if (!keys.length) throw badRequest('No changes to save.');
-  const sets = keys.map((k, i) => `${k} = $${i + 2}`).join(', ');
-  const updated = await run(`UPDATE items SET ${sets}, updated_at = now() WHERE id = $1`, [itemId, ...keys.map((k) => fields[k])]);
+  const sets = keys.map((k, i) => `${k} = $${i + 2}`);
+  // Changing the length by hand locks it, so refreshes from the source don't undo the fix.
+  if ('runtime_minutes' in fields && !('runtime_locked' in fields)) {
+    sets.push(`runtime_locked = runtime_locked OR runtime_minutes IS DISTINCT FROM $${keys.indexOf('runtime_minutes') + 2}::int`);
+  }
+  const updated = await run(`UPDATE items SET ${sets.join(', ')}, updated_at = now() WHERE id = $1`, [itemId, ...keys.map((k) => fields[k])]);
   if (!updated) throw notFound('Item not found.');
   res.json(await getItemDetail(itemId));
 });
@@ -370,6 +382,21 @@ adminRoutes.post('/franchises/:id/apply', async (req, res) => {
   const id = idParam(req.params.id, 'Franchise');
   await franchises.applyDraft(id, req.body);
   res.json(await franchises.getFranchise(id, null));
+});
+
+// ── Data checks ─────────────────────────────────────────────────────────
+adminRoutes.get('/checks/length', async (req, res) => {
+  res.json(await checks.lengthCheck(req.query.factor ?? checks.DEFAULT_FACTOR));
+});
+
+adminRoutes.post('/checks/length/:id/ok', async (req, res) => {
+  await checks.markLengthOk(idParam(req.params.id), req.user.id);
+  res.json({ ok: true });
+});
+
+adminRoutes.post('/checks/length/reset', async (req, res) => {
+  await checks.resetLengthOks();
+  res.json({ ok: true });
 });
 
 // ── Site settings ───────────────────────────────────────────────────────
