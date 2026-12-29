@@ -88,6 +88,22 @@ export const calls = [];
 export const aiRequests = [];
 let busyOnce = false;
 
+// TMDB films that only members' history imports look for.
+const IMPORT_FILMS = {
+  9201: { title: 'Paper Moons', release_date: '2019-05-01' },
+  9202: { title: 'Glass Harbor Stories', release_date: '2015-02-02' },
+  9203: { title: 'The Glass Harbor', release_date: '2001-07-07' },
+  9204: { title: 'Future Thing', release_date: '2031-01-01' },
+};
+const IMPORT_IMDB = { tt0000921: 9201 };
+const IMPORT_SHOWS = { 'Night Signal': [{ id: 7202, name: 'Night Signal', first_air_date: '2018-04-04', poster_path: null }] };
+const IMPORT_SEARCH = {
+  'Paper Moons': [9201],
+  'Glass Harbour Story': [9202, 9203],
+  'Nowhere Film': [],
+  'Future Thing': [9204],
+};
+
 export function installFakeSources() {
   const realFetch = globalThis.fetch;
   globalThis.fetch = async (input, options = {}) => {
@@ -95,6 +111,23 @@ export function installFakeSources() {
     calls.push(url.toString());
     if (url.host === 'api.themoviedb.org') {
       const p = url.pathname.replace('/3', '');
+      // Members' history imports search by title (and year).
+      if (p === '/search/movie' && IMPORT_SEARCH[url.searchParams.get('query')]) {
+        const year = url.searchParams.get('primary_release_year');
+        const found = IMPORT_SEARCH[url.searchParams.get('query')].map((id) => ({ id, ...IMPORT_FILMS[id] }));
+        return json({ results: year ? found.filter((f) => f.release_date.startsWith(year)) : found });
+      }
+      if (p === '/search/tv' && url.searchParams.get('query') in IMPORT_SHOWS) return json({ results: IMPORT_SHOWS[url.searchParams.get('query')] });
+      if (p === '/search/tv' && /Nowhere|Future|Glass|Paper|Film 9006/.test(url.searchParams.get('query'))) return json({ results: [] });
+      const imdb = p.match(/^\/find\/(tt\d+)$/);
+      if (imdb) {
+        const id = IMPORT_IMDB[imdb[1]];
+        return json({ movie_results: id ? [{ id, ...IMPORT_FILMS[id], poster_path: null }] : [], tv_results: [] });
+      }
+      const importFilm = p.match(/^\/movie\/(92\d\d)$/);
+      if (importFilm && IMPORT_FILMS[importFilm[1]]) {
+        return json({ id: Number(importFilm[1]), ...IMPORT_FILMS[importFilm[1]], runtime: 100, overview: '', poster_path: null, credits: { cast: [], crew: [] } });
+      }
       if (p === '/search/movie') return json({ results: [{ id: 9001, title: 'The Long Orbit', release_date: '2021-03-12', poster_path: '/long-orbit.jpg' }, { id: 9002, title: 'The Long Orbit II', release_date: '2027-01-01', poster_path: null }] });
       if (p === '/search/tv') return json({ results: [{ id: 7001, name: 'Harbor Lights', first_air_date: '2022-09-01', poster_path: '/harbor.jpg' }] });
       if (p === '/movie/9001') return json(tmdbMovie);

@@ -238,6 +238,7 @@ export async function profilePage({ params, query }) {
             onChange: (r) => replace(followers, h('b', {}, String(r.followers)), r.followers === 1 ? ' follower' : ' followers'),
           })
         : null,
+      isMe ? h('a', { class: 'btn btn--ghost btn--small', href: '/import' }, icon('download'), 'Import history') : null,
       isMe ? h('a', { class: 'btn btn--ghost btn--small', href: '/support' }, icon('mail'), 'Contact the team') : null,
     ),
   );

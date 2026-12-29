@@ -149,6 +149,17 @@ updated in place (matched by season + episode number), so nobody's progress is e
   which a few broken titles can't pull up. For shows the length is the typical episode. Fix a title in the editor or
   mark it as correct; a title marked correct comes back if its length changes. A length an admin changes by hand is
   kept when the title is refreshed, until they choose "Use IGDB's/TMDB's length again".
+- **Import your history** (account menu → Import history, or the button on your own profile): members bring their
+  history from any other site, or from their own spreadsheet. Nothing is tied to one site: the browser reads the
+  export (a ZIP, CSV or JSON file, or several) by what its columns mean — title, year, type, your rating on any scale
+  (5 stars, 10 or 100, worked out per file), watched/finished date, liked, status (finished / in progress / want to),
+  and database links or IDs — and by file names like *watchlist* or *likes/*. Only the list of titles is sent.
+  The server matches each title in the background: by ID when the export has one, then the catalog, then a TMDB
+  (movies, shows) or IGDB (games) search; titles without a type are tried as a movie, then as a show. Unclear ones
+  are shown with a few options to pick from. Applying only **adds**: a higher status, an existing rating or like
+  always wins, and importing the same file twice changes nothing. A finished show gets every aired episode marked;
+  a show in progress goes on the watchlist (the export doesn't say which episodes). Titles not out yet go on the
+  watchlist. Up to 5,000 titles per import; each import shows up in Admin → Import history.
 - Every change returns fresh data from the server, and the page re-draws from that ("the server is the truth").
 
 ### Security in short

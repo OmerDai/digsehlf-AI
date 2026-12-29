@@ -266,7 +266,7 @@ adminRoutes.patch('/people/:id', async (req, res) => {
 
 // ── Import history ──────────────────────────────────────────────────────
 adminRoutes.get('/import-log', async (req, res) => {
-  const action = ['import', 'bulk', 'refresh', 'auto_refresh', 'manual'].includes(req.query.action) ? req.query.action : null;
+  const action = ['import', 'bulk', 'refresh', 'auto_refresh', 'manual', 'member_import'].includes(req.query.action) ? req.query.action : null;
   res.json(await listImportLog({ action, limit: req.query.limit, offset: req.query.offset }));
 });
 

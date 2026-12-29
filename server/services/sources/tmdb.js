@@ -44,6 +44,35 @@ const SHOW_JOBS = { 'Original Music Composer': 'Composer' };
 
 const person = (p) => ({ sourceId: String(p.id), name: p.name, photoUrl: image(p.profile_path, 'w185') });
 
+/** Movies by title, optionally only from one release year (for matching imported history). */
+export async function searchMovies(query, year = null) {
+  const params = { query, include_adult: 'false' };
+  if (year) params.primary_release_year = String(year);
+  const data = await tmdb('/search/movie', params);
+  return (data.results || []).slice(0, 10).map((r) => ({
+    sourceId: String(r.id),
+    title: r.title,
+    year: (r.release_date || '').slice(0, 4) || null,
+    posterUrl: image(r.poster_path, 'w342'),
+  }));
+}
+
+/** A title by its IMDb id ("tt0133093"), as a movie or a show; null when TMDB doesn't know it. */
+export async function findByImdb(imdbId) {
+  const data = await tmdb(`/find/${encodeURIComponent(imdbId)}`, { external_source: 'imdb_id' });
+  const movie = data.movie_results?.[0];
+  const show = data.tv_results?.[0];
+  const r = movie ?? show;
+  if (!r) return null;
+  return {
+    type: movie ? 'movie' : 'show',
+    sourceId: String(r.id),
+    title: r.title ?? r.name,
+    year: (r.release_date || r.first_air_date || '').slice(0, 4) || null,
+    posterUrl: image(r.poster_path, 'w342'),
+  };
+}
+
 export async function search(type, query) {
   const kind = type === 'movie' ? 'movie' : 'tv';
   const data = await tmdb(`/search/${kind}`, { query, include_adult: 'false' });

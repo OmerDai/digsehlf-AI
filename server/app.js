@@ -40,7 +40,9 @@ export function createApp() {
 
   // ── API ──
   const api = express.Router();
-  api.use(express.json({ limit: '100kb' }));
+  const smallJson = express.json({ limit: '100kb' });
+  const importJson = express.json({ limit: '4mb' }); // a member's whole watch history (POST /api/me/import)
+  api.use((req, res, next) => (req.method === 'POST' && req.path === '/me/import' ? importJson : smallJson)(req, res, next));
   api.use((req, res, next) => {
     req.body ??= {}; // Express 5 leaves it undefined when there is no body
     next();
@@ -90,6 +92,9 @@ export function createApp() {
     }
     if (error.type === 'entity.parse.failed') {
       return res.status(400).json({ error: 'That request was not valid JSON.', code: 'BAD_JSON' });
+    }
+    if (error.type === 'entity.too.large') {
+      return res.status(413).json({ error: 'That is too much data to send at once.', code: 'TOO_LARGE' });
     }
     if (error.code === '23505') {
       return res.status(409).json({ error: 'That already exists.', code: 'CONFLICT' });

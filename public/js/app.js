@@ -13,6 +13,7 @@ import { homePage } from './pages/home.js';
 import { itemPage } from './pages/item.js';
 import { adminFranchiseEditor, adminFranchises } from './pages/admin/franchises.js';
 import { adminChecks } from './pages/admin/checks.js';
+import { importPage } from './pages/import.js';
 import { adminHistory } from './pages/admin/history.js';
 import { adminShelves } from './pages/admin/shelves.js';
 import { adminUsers } from './pages/admin/users.js';
@@ -62,6 +63,7 @@ route('/admin/support', adminSupportPage, { auth: true, admin: true });
 route('/admin/support/:id', adminSupportThreadPage, { auth: true, admin: true });
 route('/admin/history', adminHistory, { auth: true, admin: true });
 route('/admin/checks', adminChecks, { auth: true, admin: true });
+route('/import', importPage, { auth: true });
 setNotFound(notFoundPage);
 
 // ── Top bar: search, then "Log in" or an avatar with a menu ──
@@ -116,6 +118,7 @@ function drawAccount() {
     h('a', { href: `/u/${encodeURIComponent(state.user.username)}`, role: 'menuitem' }, icon('user'), 'Profile'),
     h('a', { href: `/u/${encodeURIComponent(state.user.username)}/watchlist`, role: 'menuitem' }, icon('bookmark'), 'Watchlist'),
     h('a', { href: '/feed', role: 'menuitem' }, icon('users'), 'Feed'),
+    h('a', { href: '/import', role: 'menuitem' }, icon('download'), 'Import history'),
     h('a', { href: '/support', role: 'menuitem' }, icon('mail'), 'Contact the team', badges.support ? h('span', { class: 'menu-count' }, String(badges.support)) : null),
     isAdmin() ? h('a', { href: '/admin', role: 'menuitem' }, icon('edit'), 'Admin', badges.adminInbox ? h('span', { class: 'menu-count' }, String(badges.adminInbox)) : null) : null,
     h('button', { type: 'button', role: 'menuitem', onclick: logout }, icon('arrow'), 'Log out'),

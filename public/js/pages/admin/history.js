@@ -12,8 +12,9 @@ const ACTIONS = {
   refresh: ['Refreshed', 'refresh'],
   auto_refresh: ['Automatic update', 'clock'],
   manual: ['Added by hand', 'plus'],
+  member_import: ['Member import', 'users'],
 };
-const FILTERS = { all: 'Everything', import: 'Imports', bulk: 'Bulk imports', refresh: 'Refreshes', auto_refresh: 'Automatic updates', manual: 'Added by hand' };
+const FILTERS = { all: 'Everything', import: 'Imports', bulk: 'Bulk imports', refresh: 'Refreshes', auto_refresh: 'Automatic updates', manual: 'Added by hand', member_import: 'Member imports' };
 
 function describe(e) {
   const d = e.details || {};
@@ -24,6 +25,8 @@ function describe(e) {
       return `${d.episodesAdded ? `${plural(d.episodesAdded, 'new episode')} · ` : ''}${plural(d.castCount ?? 0, 'cast member')}, ${plural(d.crewCount ?? 0, 'crew credit')}`;
     case 'auto_refresh':
       return `Checked ${plural(d.checked ?? 0, 'title')}, refreshed ${d.refreshed ?? 0} · ${plural(d.newEpisodes ?? 0, 'new episode')}${d.manual ? ' (started by hand)' : ''}`;
+    case 'member_import':
+      return `${plural(d.watched ?? 0, 'title')} finished, ${d.ratings ?? 0} rated · ${plural(d.added ?? 0, 'title')} new to the catalog${d.failed ? ` · ${d.failed} failed` : ''}`;
     case 'import':
       return `From ${String(d.source || '').toUpperCase()} #${d.sourceId}`;
     default:
@@ -34,8 +37,8 @@ function describe(e) {
 function row(e) {
   const [label, iconName] = ACTIONS[e.action] ?? [e.action, 'history'];
   const title =
-    e.action === 'bulk' || e.action === 'auto_refresh'
-      ? h('b', {}, e.action === 'bulk' ? e.title : 'Ongoing shows & upcoming titles')
+    e.action === 'bulk' || e.action === 'auto_refresh' || e.action === 'member_import'
+      ? h('b', {}, e.action === 'auto_refresh' ? 'Ongoing shows & upcoming titles' : e.title)
       : e.itemId
         ? h('a', { href: `/item/${e.itemId}` }, e.title)
         : h('b', {}, e.title ?? 'A removed title', h('span', { class: 'muted' }, ' (removed)'));

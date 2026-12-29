@@ -9,6 +9,7 @@ import { listCards } from '../services/catalog.js';
 import * as tracking from '../services/tracking.js';
 import * as social from '../services/social.js';
 import * as support from '../services/support.js';
+import * as memberImport from '../services/member-import.js';
 import { reviewBody } from './social.js';
 
 export const trackingRoutes = Router();
@@ -116,6 +117,24 @@ trackingRoutes.delete('/items/:id/review', async (req, res) => {
 });
 
 // ── Feed ────────────────────────────────────────────────────────────────
+// ── Import history from another site (see services/member-import.js) ──
+trackingRoutes.get('/import', async (req, res) => {
+  res.json({ import: await memberImport.currentImport(req.user.id) });
+});
+
+trackingRoutes.post('/import', async (req, res) => {
+  res.status(201).json({ import: await memberImport.startImport(req.user.id, req.body) });
+});
+
+trackingRoutes.post('/import/:id/apply', async (req, res) => {
+  res.json({ import: await memberImport.applyImport(req.user.id, idParam(req.params.id, 'Import'), req.body) });
+});
+
+trackingRoutes.delete('/import', async (req, res) => {
+  await memberImport.discardImport(req.user.id);
+  res.json({ ok: true });
+});
+
 trackingRoutes.get('/feed', async (req, res) => {
   const before = req.query.before ? idParam(req.query.before, 'Cursor') : null;
   const limit = Math.min(Math.max(Number(req.query.limit) || 20, 1), 50);

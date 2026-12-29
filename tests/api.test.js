@@ -971,3 +971,221 @@ describe('genres, filters and profile sorting', () => {
     assert.ok(movies.every((i) => i.me.addedAt));
   });
 });
+
+describe('members import their history from other sites', () => {
+  test('exports are read by what their columns mean, from a ZIP, CSV or JSON', async () => {
+    const { deflateRawSync } = await import('node:zlib');
+    const { readZip } = await import('../public/js/import/files.js');
+    const { parseHistory, fileRole, toDay } = await import('../public/js/import/history.js');
+
+    // A small ZIP, built by hand: deflated and stored entries, like real exports.
+    const zip = (files) => {
+      const locals = [];
+      const centrals = [];
+      let offset = 0;
+      for (const [name, text, store] of files) {
+        const raw = Buffer.from(text);
+        const data = store ? raw : deflateRawSync(raw);
+        const nameBuf = Buffer.from(name);
+        const local = Buffer.alloc(30);
+        local.writeUInt32LE(0x04034b50, 0);
+        local.writeUInt16LE(store ? 0 : 8, 8);
+        local.writeUInt32LE(data.length, 18);
+        local.writeUInt32LE(raw.length, 22);
+        local.writeUInt16LE(nameBuf.length, 26);
+        locals.push(local, nameBuf, data);
+        const central = Buffer.alloc(46);
+        central.writeUInt32LE(0x02014b50, 0);
+        central.writeUInt16LE(store ? 0 : 8, 10);
+        central.writeUInt32LE(data.length, 20);
+        central.writeUInt32LE(raw.length, 24);
+        central.writeUInt16LE(nameBuf.length, 28);
+        central.writeUInt32LE(offset, 42);
+        centrals.push(central, nameBuf);
+        offset += 30 + nameBuf.length + data.length;
+      }
+      const dir = Buffer.concat(centrals);
+      const end = Buffer.alloc(22);
+      end.writeUInt32LE(0x06054b50, 0);
+      end.writeUInt16LE(files.length, 8);
+      end.writeUInt16LE(files.length, 10);
+      end.writeUInt32LE(dir.length, 12);
+      end.writeUInt32LE(offset, 16);
+      return Buffer.concat([...locals, dir, end]);
+    };
+
+    // One site's shape: films only, 5-star ratings, a diary, likes in a folder, a watchlist.
+    const files = await readZip(
+      zip([
+        ['watched.csv', '\uFEFFDate,Name,Year,URI\n2021-11-16,Inception,2010,https://site.example/film/x1\n2022-04-27,"Monsters, Inc.",2001,https://site.example/film/x2\n2022-05-01,Ghostbusters,1984,u3\n2022-05-01,Ghostbusters,2016,u4\n'],
+        ['diary.csv', 'Date,Name,Year,Rating,Rewatch,Tags,Watched Date\r\n2021-11-17,Inception,2010,4.5,,,2021-11-15\r\n'],
+        ['ratings.csv', 'Date,Name,Year,Rating\n2022-05-02,Ghostbusters,1984,3\n', true],
+        ['likes/films.csv', 'Date,Name,Year\n2022-05-02,"Monsters, Inc.",2001\n'],
+        ['likes/reviews.csv', 'Date,Name,Year\n2022-05-02,Ghostbusters,2016\n'],
+        ['watchlist.csv', 'Date,Name,Year\n2023-01-01,"Oh, Ramona!",2019\n2023-01-01,Inception,2010\n'],
+        ['deleted/watched.csv', 'Date,Name,Year\n2020-01-01,Removed Film,2000\n'],
+        ['profile.csv', 'Username,Email\nsomeone,x@example.com\n'],
+        ['notes.txt', 'not a table'],
+      ]),
+      (path) => /\.(csv|json)$/.test(path),
+    );
+    let { entries, counts, skipped } = parseHistory(files);
+    const find = (t, y) => entries.find((e) => e.title === t && (y === undefined || e.year === y));
+    assert.equal(entries.length, 5, 'one entry per title; the same name in two years stays two');
+    assert.deepEqual(find('Inception', 2010), { title: 'Inception', year: 2010, type: 'movie', tmdbId: null, imdbId: null, igdbId: null, watched: true, started: false, watchlist: false, watchedAt: '2021-11-15', rating: 90, liked: false });
+    assert.equal(find('Monsters, Inc.').liked, true);
+    assert.equal(find('Ghostbusters', 1984).rating, 60);
+    assert.equal(find('Ghostbusters', 2016).liked, false, 'liked reviews are not liked films');
+    assert.equal(find('Oh, Ramona!').watchlist, true);
+    assert.deepEqual(skipped.map((f) => f.name).sort(), ['deleted/watched.csv', 'likes/reviews.csv', 'profile.csv']);
+    assert.equal(counts.watched, 4);
+
+    // Another shape: one ratings file for every type, ratings out of 10, database IDs.
+    ({ entries } = parseHistory(
+      new Map([
+        [
+          'my_ratings.csv',
+          'Const,Your Rating,Date Rated,Title,URL,Title Type,Site Rating,Year,Release Date\ntt0000921,8,2020-01-05,Paper Moons,https://db.example/title/tt0000921/,Movie,7.1,2019,2019-05-01\ntt0000777,10,2021-03-03,Harbor Lights,u,TV Series,8.0,2022,\ntt0000555,7,2021-03-04,Pilot,u,TV Episode,8.0,2022,\nx,4,2021-03-04,Ember Vale,u,Video Game,9.0,2022,\n',
+        ],
+      ]),
+    ));
+    assert.deepEqual(
+      entries.map((e) => [e.title, e.type, e.rating, e.imdbId, e.watched, e.started]),
+      [
+        ['Paper Moons', 'movie', 80, 'tt0000921', true, false],
+        ['Harbor Lights', 'show', 100, 'tt0000777', true, false],
+        ['Pilot', 'show', 70, 'tt0000555', false, true],
+        ['Ember Vale', 'game', 40, null, true, false],
+      ],
+      'the site’s own score column is ignored; an episode means the show is in progress',
+    );
+
+    // JSON: nested titles with IDs, grouped by list.
+    ({ entries } = parseHistory(
+      new Map([
+        [
+          'export.json',
+          JSON.stringify({
+            history: [{ watched_at: '2023-02-03T20:00:00Z', movie: { title: 'Quiet Comet', year: 2020, ids: { tmdb: 9004 } } }],
+            watchlist: [{ show: { title: 'Night Signal', year: 2018 } }],
+            ratings: [{ rating: 9, movie: { title: 'Quiet Comet', year: 2020, ids: { tmdb: 9004 } } }],
+          }),
+        ],
+      ]),
+    ));
+    assert.deepEqual(
+      entries.map((e) => [e.title, e.type, e.tmdbId, e.watched, e.watchlist, e.watchedAt, e.rating]),
+      [
+        ['Quiet Comet', 'movie', '9004', true, false, '2023-02-03', 90],
+        ['Night Signal', 'show', null, false, true, null, null],
+      ],
+    );
+
+    // Someone's own spreadsheet.
+    ({ entries } = parseHistory(new Map([['Backlog sheet.csv', 'Game,Status,Score\nTin Garden,Playing,8/10\nEmber Vale,Completed,\nNew Thing (2031),Want to play,\n']])));
+    assert.deepEqual(
+      entries.map((e) => [e.title, e.year, e.type, e.watched, e.started, e.watchlist, e.rating]),
+      [
+        ['Tin Garden', null, null, false, true, false, 80],
+        ['Ember Vale', null, null, true, false, false, null],
+        ['New Thing', 2031, null, false, false, true, null],
+      ],
+    );
+    ({ entries } = parseHistory(new Map([['games.csv', 'Title,Finished\nTin Garden,yes\nEmber Vale,no\n']])));
+    assert.deepEqual(entries.map((e) => [e.type, e.watched, e.watchlist]), [['game', true, false], ['game', false, true]], 'a file called games holds games');
+
+    assert.equal(fileRole('lists/favourite-films.csv'), null, 'custom lists are not history');
+    assert.equal(fileRole('to-watch.csv').want, true);
+    assert.equal(toDay('16/11/2021'), '2021-11-16');
+    assert.equal(toDay('Nov 16, 2021'), '2021-11-16');
+  });
+
+  test('match, review and add movies, shows and games: only adds, never overwrites, and is safe to repeat', async () => {
+    const { waitForImport } = await import('../server/services/member-import.js');
+    const carol = client();
+    await carol('POST', '/auth/register', { username: 'carol', email: 'carol@example.com', password: 'carolpass1' });
+    assert.equal((await guest('POST', '/me/import', { entries: [{ title: 'X', watched: true }] })).status, 401);
+    assert.equal((await carol('POST', '/me/import', { entries: [] })).status, 400);
+    const tooMany = Array.from({ length: 5001 }, (_, i) => ({ title: `Film ${i}`, watched: true }));
+    assert.equal((await carol('POST', '/me/import', { entries: tooMany })).status, 400);
+
+    // carol already rated The Long Orbit herself: her rating must stay.
+    await carol('PUT', `/me/items/${ids.movie}/status`, { status: 'completed' });
+    await carol('PUT', `/me/items/${ids.movie}/rating`, { rating: 55 });
+    const showTitle = (await guest('GET', `/items/${ids.show}`)).data.item.title;
+    const gameTitle = (await guest('GET', `/items/${ids.game}`)).data.item.title;
+
+    const entries = [
+      { title: 'The Long Orbit', year: 2021, watched: true, rating: 20, liked: true }, // in DigShelf, no type given
+      { title: 'Film 9004', year: 2020, type: 'movie', watched: true, watchedAt: '2022-02-02', rating: 70 }, // in DigShelf
+      { title: 'A Paper Moon typo', imdbId: 'tt0000921', watched: true, watchedAt: '2020-01-05', rating: 80, liked: true }, // by ID, new to DigShelf
+      { title: 'Glass Harbour Story', year: 2015, type: 'movie', watched: true, rating: 60 }, // unsure
+      { title: 'Nowhere Film', year: 2010, watched: true }, // not found
+      { title: 'Future Thing', year: 2031, type: 'movie', watched: true, rating: 100 }, // not out yet → watchlist
+      { title: 'Film 9006', year: 2020, watchlist: true }, // skipped by the member
+      { title: showTitle, watched: true, rating: 90 }, // untyped, found as a show: every aired episode
+      { title: 'Night Signal', year: 2018, watched: true }, // untyped, no such movie: found as a show (skipped below)
+      { title: gameTitle, type: 'game', started: true, liked: true }, // a game in progress
+    ];
+    let r = await carol('POST', '/me/import', { entries });
+    assert.equal(r.status, 201);
+    const id = r.data.import.id;
+    assert.equal(await waitForImport(id), 'ready');
+
+    const imp = (await carol('GET', '/me/import')).data.import;
+    assert.deepEqual([imp.total, imp.matched, imp.unsure, imp.missing], [10, 8, 1, 1]);
+    const entry = (title) => imp.entries.find((e) => e.title === title);
+    assert.deepEqual([entry('The Long Orbit').match.via, entry('The Long Orbit').match.type], ['catalog', 'movie']);
+    assert.deepEqual([entry('A Paper Moon typo').match.via, entry('A Paper Moon typo').match.sourceId, entry('A Paper Moon typo').match.itemId], ['id', '9201', null]);
+    assert.deepEqual([entry(showTitle).match.type, entry(showTitle).match.via], ['show', 'catalog']);
+    assert.deepEqual([entry('Night Signal').match.type, entry('Night Signal').match.via], ['show', 'search']);
+    assert.deepEqual([entry(gameTitle).match.type, entry(gameTitle).match.itemId], ['game', ids.game]);
+    const glass = entry('Glass Harbour Story');
+    assert.deepEqual(glass.match.options.map((o) => o.title), ['Glass Harbor Stories', 'The Glass Harbor']);
+    assert.equal(entry('Nowhere Film').match.status, 'missing');
+    assert.equal((await bob('POST', `/me/import/${id}/apply`, {})).status, 404, 'members only see their own imports');
+    const pick = `movie:${glass.match.options[0].sourceId}`;
+
+    r = await carol('POST', `/me/import/${id}/apply`, { skip: [entry('Film 9006').index, entry('Night Signal').index], choose: { [glass.index]: pick } });
+    assert.equal(r.status, 200);
+    assert.equal(await waitForImport(id), 'done');
+    const s = (await carol('GET', '/me/import')).data.import.summary;
+    assert.deepEqual(
+      { added: s.added, watched: s.watched, started: s.started, notOutYet: s.notOutYet, watchlist: s.watchlist, failed: s.failed, movie: s.movie, show: s.show },
+      { added: 3, watched: 5, started: 1, notOutYet: 1, watchlist: 1, failed: 0, movie: 4, show: 1 },
+    );
+
+    // What landed on carol's profile.
+    const ratings = (await guest('GET', '/users/carol/ratings')).data.items;
+    const rated = (t) => ratings.find((i) => i.title === t);
+    assert.equal(rated('Paper Moons').me.rating, 80);
+    assert.equal(rated('Paper Moons').me.addedAt.slice(0, 10), '2020-01-05', 'date added = the day it was watched');
+    assert.equal(rated('Film 9004').me.rating, 70);
+    assert.equal(rated('Glass Harbor Stories').me.rating, 60);
+    assert.equal(rated('The Long Orbit').me.rating, 55, "carol's own rating wins");
+    assert.equal(rated(showTitle).me.rating, 90);
+    const showNow = (await carol('GET', `/items/${ids.show}`)).data;
+    assert.equal(showNow.me.status, 'completed', 'every aired episode is watched');
+    const gameNow = (await carol('GET', `/items/${ids.game}`)).data;
+    assert.deepEqual([gameNow.me.status, gameNow.me.liked], ['in_progress', true]);
+    const watchlist = (await carol('GET', '/users/carol/watchlist')).data.items.map((i) => i.title);
+    assert.ok(watchlist.includes('Future Thing'));
+    assert.ok(!watchlist.includes('Film 9006'), 'skipped');
+
+    // Admins see it in the import history.
+    const log = (await admin('GET', '/admin/import-log?action=member_import')).data.entries;
+    assert.equal(log[0].admin.username, 'carol');
+    assert.equal(log[0].details.added, 3);
+
+    // The same file again: nothing new, nothing doubled, nothing lowered.
+    const countRows = async () => Number((await pool.query("SELECT count(*) FROM user_items WHERE user_id = (SELECT id FROM users WHERE username = 'carol')")).rows[0].count);
+    const before = await countRows();
+    r = await carol('POST', '/me/import', { entries: entries.map((e) => (e.title === gameTitle ? { ...e, started: false, liked: false, watchlist: true } : e)) });
+    await waitForImport(r.data.import.id);
+    await carol('POST', `/me/import/${r.data.import.id}/apply`, { skip: [entry('Night Signal').index], choose: { [glass.index]: pick } });
+    assert.equal(await waitForImport(r.data.import.id), 'done');
+    assert.equal((await carol('GET', '/me/import')).data.import.summary.added, 0);
+    assert.equal(await countRows(), before + 1, 'only the title skipped last time (now included) is new');
+    assert.equal((await carol('GET', `/items/${ids.game}`)).data.me.status, 'in_progress', 'a want-to row never lowers a status');
+  });
+});
