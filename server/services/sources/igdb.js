@@ -74,7 +74,7 @@ export async function fetchGame(id) {
   const gameId = numericId(id);
   const [game] = await igdb(
     'games',
-    `fields name,summary,first_release_date,url,cover.image_id,involved_companies.developer,involved_companies.company.name; where id = ${gameId};`,
+    `fields name,summary,first_release_date,url,cover.image_id,involved_companies.developer,involved_companies.company.name,genres.name,themes.name; where id = ${gameId};`,
   );
   if (!game) throw new HttpError(404, 'IGDB has no such title.', 'SOURCE_NOT_FOUND');
 
@@ -107,7 +107,18 @@ export async function fetchGame(id) {
     cast: [],
     crew: [],
     episodes: [],
+    genres: genreNames(game),
   };
+}
+
+const genreNames = (game) => [...(game.genres || []), ...(game.themes || [])].map((g) => g?.name).filter(Boolean);
+
+/** Genre names for many games at once: Map of game id (string) → names. */
+export async function fetchGenresMany(ids) {
+  const clean = ids.map(Number).filter((n) => Number.isInteger(n) && n > 0);
+  if (!clean.length) return new Map();
+  const rows = await igdb('games', `fields genres.name,themes.name; where id = (${clean.join(',')}); limit 500;`);
+  return new Map(rows.map((g) => [String(g.id), genreNames(g)]));
 }
 
 // Ready-made lists for bulk import. Only main games: no editions, DLCs or expansions.

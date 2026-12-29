@@ -1,7 +1,7 @@
 // Poster cards: used on shelves, browse grids, person pages, profiles and the feed.
 //
 // Hovering a card darkens its lower half and shows, from the bottom up:
-//   facts — movie: 🎬 director, ⏱ runtime · show: 🎬 creator, ▤ seasons/episodes
+//   facts — genres, then movie: 🎬 director, ⏱ runtime · show: 🎬 creator, ▤ seasons/episodes
 //           game: 🏢 studio, ⏱ time to beat
 //   you   — your rating, status and like, e.g. "😍 82 · Watched ♥"
 import { h, icon } from '../dom.js';
@@ -13,16 +13,18 @@ const BADGE_TEXT = { new: 'New', soon: 'Soon' };
 function facts(item) {
   const fact = (iconName, label, value) =>
     value ? h('li', { class: 'card-fact' }, icon(iconName), h('span', { class: 'sr-only' }, `${label}: `), h('span', { class: 'card-fact-text' }, value)) : null;
+  const genres = item.genres?.length ? fact('tag', 'Genres', item.genres.slice(0, 2).join(', ')) : null;
   if (item.type === 'movie') {
-    return [fact('clapper', 'Directed by', item.keyPeople), fact('clock', 'Runtime', formatRuntime(item.runtimeMinutes))];
+    return [genres, fact('clapper', 'Directed by', item.keyPeople), fact('clock', 'Runtime', formatRuntime(item.runtimeMinutes))];
   }
   if (item.type === 'show') {
     return [
+      genres,
       fact('clapper', 'Created by', item.keyPeople),
       item.episodeCount ? fact('layers', 'Length', `${plural(item.seasonCount, 'season')} · ${plural(item.episodeCount, 'ep', 'eps')}`) : null,
     ];
   }
-  return [fact('building', 'Studio', item.studio), fact('clock', 'Time to beat', formatRuntime(item.runtimeMinutes))];
+  return [genres, fact('building', 'Studio', item.studio), fact('clock', 'Time to beat', formatRuntime(item.runtimeMinutes))];
 }
 
 /** "😍 82 · Watched ♥" — or nothing when the viewer hasn't touched this title. */

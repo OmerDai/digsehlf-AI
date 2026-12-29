@@ -4,6 +4,7 @@ import { badRequest, notFound } from '../lib/errors.js';
 import { listCards } from './catalog.js';
 import { badgeSettings } from './settings.js';
 import { franchiseItemIdsSql } from './franchises.js';
+import { MAX_FILTER_TAGS, hasAllTags, parseTagIds } from './filters.js';
 
 export const PAGES = ['home', 'movie', 'show', 'game'];
 
@@ -42,7 +43,7 @@ export const SHELF_KINDS = {
   top_rated: { label: 'Top rated on DigShelf', where: `${AVG} IS NOT NULL`, orderBy: `${AVG} DESC, i.title` },
   most_liked: { label: 'Most liked on DigShelf', where: `${LIKES} > 0`, orderBy: `${LIKES} DESC, i.title` },
   recent: { label: 'Recently added', orderBy: 'i.created_at DESC, i.id DESC' },
-  tag: { label: 'Items with a tag', needs: 'tag', where: 'EXISTS (SELECT 1 FROM item_tags it WHERE it.item_id = i.id AND it.tag_id = $3)', orderBy: 'i.release_date DESC NULLS LAST, i.title' },
+  tag: { label: 'Items with a tag or genre', needs: 'tag', where: 'EXISTS (SELECT 1 FROM item_tags it WHERE it.item_id = i.id AND it.tag_id = $3)', orderBy: 'i.release_date DESC NULLS LAST, i.title' },
   franchise: { label: 'A franchise', needs: 'franchise', where: `i.id IN (${franchiseItemIdsSql('$3')})`, orderBy: 'i.release_date NULLS LAST, i.title' },
   all: { label: 'Everything (a full grid with sorting)', noItems: true },
 };
@@ -61,12 +62,16 @@ function shelfJson(s) {
     tagName: s.tag_name ?? null,
     franchiseId: s.franchise_id,
     franchiseName: s.franchise_name ?? null,
+    // Extra filters: the shelf only shows items with all of these tags/genres.
+    filterTags: s.filter_tags ?? [],
   };
 }
 
 async function shelvesFor(page) {
   const rows = await many(
-    `SELECT s.*, t.name AS tag_name, f.name AS franchise_name
+    `SELECT s.*, t.name AS tag_name, f.name AS franchise_name,
+            coalesce((SELECT json_agg(json_build_object('id', ft.id, 'name', ft.name, 'isGenre', ft.is_genre) ORDER BY lower(ft.name))
+                        FROM tags ft WHERE ft.id = ANY(s.filter_tag_ids)), '[]') AS filter_tags
        FROM shelves s LEFT JOIN tags t ON t.id = s.tag_id LEFT JOIN franchises f ON f.id = s.franchise_id
       WHERE s.page = $1 ORDER BY s.position, s.id`,
     [page],
@@ -86,10 +91,12 @@ export async function getPageShelves(page, userId) {
         const kind = SHELF_KINDS[s.kind];
         const itemType = page === 'home' ? s.itemType : page;
         if (kind.noItems) return { ...s, itemType };
+        const params = kind.needs ? [itemType, s.tagId ?? s.franchiseId] : kind.param ? [itemType, kind.param(badges)] : [itemType];
+        const extra = hasAllTags(s.filterTags.map((t) => t.id), params.length + 2);
         const items = await listCards({
           userId,
-          where: `($2::text IS NULL OR i.type = $2) AND (${kind.where || 'TRUE'})`,
-          params: kind.needs ? [itemType, s.tagId ?? s.franchiseId] : kind.param ? [itemType, kind.param(badges)] : [itemType],
+          where: `($2::text IS NULL OR i.type = $2) AND (${kind.where || 'TRUE'}) AND ${extra.where}`,
+          params: [...params, ...extra.params],
           orderBy: kind.orderBy,
           limit: SHELF_SIZE,
         });
@@ -101,7 +108,7 @@ export async function getPageShelves(page, userId) {
 export async function adminShelves() {
   const pages = {};
   for (const page of PAGES) pages[page] = await shelvesFor(page);
-  const kinds = Object.entries(SHELF_KINDS).map(([id, k]) => ({ id, label: k.label, needs: k.needs ?? null }));
+  const kinds = Object.entries(SHELF_KINDS).map(([id, k]) => ({ id, label: k.label, needs: k.needs ?? null, filterable: !k.noItems }));
   return { pages, kinds, tags: await listTags(), franchises: await many('SELECT id, name FROM franchises ORDER BY lower(name)') };
 }
 
@@ -119,14 +126,17 @@ export async function saveShelves(page, list) {
     const franchiseId = kind.needs === 'franchise' ? Number(s.franchiseId) || null : null;
     if (kind.needs === 'tag' && !tagId) throw badRequest(`"${title}": pick a tag.`);
     if (kind.needs === 'franchise' && !franchiseId) throw badRequest(`"${title}": pick a franchise.`);
-    return { title, kind: s.kind, itemType, tagId, franchiseId };
+    const filterTagIds = kind.noItems ? [] : parseTagIds(s.filterTagIds);
+    if (Array.isArray(s.filterTagIds) && s.filterTagIds.length > MAX_FILTER_TAGS) throw badRequest(`"${title}": up to ${MAX_FILTER_TAGS} filters.`);
+    return { title, kind: s.kind, itemType, tagId, franchiseId, filterTagIds };
   });
   await transaction(async (db) => {
     await db.run('DELETE FROM shelves WHERE page = $1', [page]);
     for (const [position, s] of clean.entries()) {
       await db.run(
-        'INSERT INTO shelves (page, position, title, kind, item_type, tag_id, franchise_id) VALUES ($1, $2, $3, $4, $5, $6, $7)',
-        [page, position, s.title, s.kind, s.itemType, s.tagId, s.franchiseId],
+        `INSERT INTO shelves (page, position, title, kind, item_type, tag_id, franchise_id, filter_tag_ids)
+         SELECT $1, $2, $3, $4, $5, $6, $7, coalesce(array_agg(t.id ORDER BY t.id), '{}') FROM tags t WHERE t.id = ANY($8::int[])`,
+        [page, position, s.title, s.kind, s.itemType, s.tagId, s.franchiseId, s.filterTagIds],
       );
     }
   });
@@ -136,9 +146,9 @@ export async function saveShelves(page, list) {
 // ── Tags ────────────────────────────────────────────────────────────────
 export async function listTags() {
   return many(
-    `SELECT t.id, t.name, count(it.item_id)::int AS items
+    `SELECT t.id, t.name, t.is_genre AS "isGenre", count(it.item_id)::int AS items
        FROM tags t LEFT JOIN item_tags it ON it.tag_id = t.id
-      GROUP BY t.id ORDER BY lower(t.name)`,
+      GROUP BY t.id ORDER BY t.is_genre DESC, lower(t.name)`,
   );
 }
 
@@ -169,7 +179,8 @@ export async function setItemTags(itemId, names) {
 
 export async function itemTags(itemId) {
   return many(
-    'SELECT t.id, t.name FROM item_tags it JOIN tags t ON t.id = it.tag_id WHERE it.item_id = $1 ORDER BY lower(t.name)',
+    `SELECT t.id, t.name, t.is_genre AS "isGenre" FROM item_tags it JOIN tags t ON t.id = it.tag_id
+      WHERE it.item_id = $1 ORDER BY t.is_genre DESC, lower(t.name)`,
     [itemId],
   );
 }

@@ -10,6 +10,7 @@ const tmdbMovie = {
   overview: 'A salvage pilot drifts past the edge of the charted lanes and finds a station that should not exist.',
   poster_path: '/long-orbit.jpg',
   status: 'Released',
+  genres: [{ id: 878, name: 'Science Fiction' }, { id: 18, name: 'Drama' }],
   credits: {
     cast: [
       { id: 501, name: 'Mara Quill', character: 'Captain Ines Varo', profile_path: '/mara.jpg' },
@@ -34,6 +35,7 @@ const tmdbShow = () => ({
   overview: 'A lighthouse keeper and a harbor detective untangle the secrets of a fishing town.',
   poster_path: '/harbor.jpg',
   status: 'Returning Series',
+  genres: [{ id: 10765, name: 'Sci-Fi & Fantasy' }, { id: 35, name: 'Comedy' }],
   created_by: [{ id: 701, name: 'Ada Brightwater', profile_path: '/ada.jpg' }],
   seasons: [{ season_number: 0 }, { season_number: 1 }, { season_number: 2 }],
   aggregate_credits: {
@@ -72,6 +74,8 @@ const igdbGame = {
   first_release_date: 1667433600, // 2022-11-03
   url: 'https://www.igdb.com/games/ember-vale',
   cover: { image_id: 'co_ember' },
+  genres: [{ name: 'Role-playing (RPG)' }],
+  themes: [{ name: 'Fantasy' }, { name: 'Horror' }],
   involved_companies: [
     { developer: true, company: { name: 'Lanternfish Studio' } },
     { developer: false, company: { name: 'Big Publisher' } },
@@ -181,6 +185,10 @@ export function installFakeSources() {
       }
       if (url.pathname.endsWith('/games') && body.includes('sort total_rating_count desc')) return json([{ id: 3301, name: 'Ember Vale' }, { id: 3302, name: 'Tin Garden' }]);
       if (url.pathname.endsWith('/games') && body.includes('where id = 3302')) return json([{ ...igdbGame, id: 3302, name: 'Tin Garden', involved_companies: [] }]);
+      // Genres for many games at once: "where id = (3301,3302)".
+      if (url.pathname.endsWith('/games') && body.includes('where id = (')) {
+        return json([igdbGame].filter((g) => body.includes(String(g.id))).map((g) => ({ id: g.id, genres: g.genres, themes: g.themes })));
+      }
       if (url.pathname.endsWith('/games')) return json(body.includes('where id = 3301') ? [igdbGame] : []);
       if (url.pathname.endsWith('/game_time_to_beats')) return json([{ normally: 30 * 3600 }]);
     }

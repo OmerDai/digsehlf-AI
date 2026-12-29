@@ -27,7 +27,8 @@ export async function adminShelves({ query }) {
   setTitle('Pages & shelves');
   const data = await api('/admin/shelves');
   const page = PAGES[query.get('page')] ? query.get('page') : 'home';
-  let rows = data.pages[page].map((s) => ({ ...s }));
+  const editable = (s) => ({ ...s, filterTagIds: (s.filterTags || []).map((t) => t.id) });
+  let rows = data.pages[page].map(editable);
   let dirty = false;
 
   const listEl = h('ol', { class: 'shelf-editor' });
@@ -44,6 +45,42 @@ export async function adminShelves({ query }) {
     const el = h('select', { class: 'select select--small', 'aria-label': label }, options.map(([v, text]) => h('option', { value: v ?? '', selected: String(v ?? '') === String(value ?? '') }, text)));
     el.addEventListener('change', () => onChange(el.value || null));
     return el;
+  }
+
+  // "Only with": narrow any shelf by genres/tags, e.g. New releases + Comedy. Items need all of them.
+  const tagName = (id) => data.tags.find((t) => t.id === id)?.name ?? `#${id}`;
+  function filterPicker(s) {
+    const chosen = s.filterTagIds;
+    const options = data.tags.filter((t) => !chosen.includes(t.id) && t.id !== s.tagId);
+    const genres = options.filter((t) => t.isGenre);
+    const others = options.filter((t) => !t.isGenre);
+    const adder = h(
+      'select',
+      { class: 'select select--small', 'aria-label': `Add a filter to "${s.title}"` },
+      h('option', { value: '' }, chosen.length ? '+ and also…' : '+ Only with a genre or tag…'),
+      genres.length ? h('optgroup', { label: 'Genres' }, genres.map((t) => h('option', { value: t.id }, `${t.name} (${t.items})`))) : null,
+      others.length ? h('optgroup', { label: 'Tags' }, others.map((t) => h('option', { value: t.id }, `${t.name} (${t.items})`))) : null,
+    );
+    adder.addEventListener('change', () => {
+      if (!adder.value) return;
+      s.filterTagIds = [...chosen, Number(adder.value)];
+      markDirty();
+      draw();
+    });
+    return h(
+      'div',
+      { class: 'shelf-filters' },
+      chosen.length ? h('span', { class: 'muted small' }, 'Only with') : null,
+      chosen.map((id) =>
+        h(
+          'span',
+          { class: 'chip chip--tag' },
+          tagName(id),
+          h('button', { type: 'button', class: 'chip-x', 'aria-label': `Remove filter ${tagName(id)}`, onclick: () => ((s.filterTagIds = chosen.filter((x) => x !== id)), markDirty(), draw()) }, icon('x')),
+        ),
+      ),
+      chosen.length < 5 && options.length ? adder : null,
+    );
   }
 
   function draw() {
@@ -90,6 +127,7 @@ export async function adminShelves({ query }) {
             kind?.needs === 'franchise'
               ? select([[null, 'Pick a franchise…'], ...data.franchises.map((f) => [f.id, f.name])], s.franchiseId, (v) => ((s.franchiseId = v && Number(v)), markDirty()), 'Franchise')
               : null,
+            kind?.filterable ? filterPicker(s) : null,
           ),
           h(
             'div',
@@ -107,7 +145,7 @@ export async function adminShelves({ query }) {
     busy(save, async () => {
       try {
         const result = await api(`/admin/shelves/${page}`, { method: 'PUT', body: { shelves: rows } });
-        rows = result.shelves.map((s) => ({ ...s }));
+        rows = result.shelves.map(editable);
         dirty = false;
         status.textContent = 'Saved';
         message.replaceChildren();
@@ -120,7 +158,7 @@ export async function adminShelves({ query }) {
   );
   const add = h('button', { type: 'button', class: 'btn btn--ghost' }, icon('plus'), 'Add a shelf');
   add.addEventListener('click', () => {
-    rows.push({ title: DEFAULT_TITLES.popular, kind: 'popular', itemType: null, tagId: null, franchiseId: null });
+    rows.push({ title: DEFAULT_TITLES.popular, kind: 'popular', itemType: null, tagId: null, franchiseId: null, filterTagIds: [] });
     markDirty();
     draw();
     listEl.lastElementChild?.querySelector('input')?.focus();

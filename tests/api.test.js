@@ -876,3 +876,98 @@ describe('admin: data checks', () => {
     assert.equal(r.data.item.runtimeLocked, false);
   });
 });
+
+describe('genres, filters and profile sorting', () => {
+  const genreId = async (name, type) => (await guest('GET', `/genres${type ? `?type=${type}` : ''}`)).data.genres.find((g) => g.name === name)?.id;
+
+  test('imports bring genres, tidied so types share them', async () => {
+    const tagNames = async (id) => (await guest('GET', `/items/${id}`)).data.tags.filter((t) => t.isGenre).map((t) => t.name);
+    assert.deepEqual(await tagNames(ids.movie), ['Drama', 'Science Fiction']);
+    // TMDB TV says "Sci-Fi & Fantasy": split, and the same "Science Fiction" as movies.
+    assert.deepEqual(await tagNames(ids.show), ['Comedy', 'Fantasy', 'Science Fiction']);
+    // The game's tags were replaced by an admin in an earlier test ("Cozy", "Indie"); its refreshes since
+    // didn't bring the genres back: once a title has its genres, admins own them.
+    assert.deepEqual(await tagNames(ids.game), []);
+
+    const all = (await guest('GET', '/genres')).data.genres;
+    assert.equal(all.find((g) => g.name === 'Science Fiction').items, 2);
+    assert.ok(!(await guest('GET', '/genres?type=game')).data.genres.some((g) => g.name === 'Drama'));
+    const card = (await guest('GET', '/items?type=movie')).data.items.find((i) => i.id === ids.movie);
+    assert.deepEqual(card.genres, ['Drama', 'Science Fiction']);
+  });
+
+  test('older titles get genres in the background; genres an admin removes stay removed', async () => {
+    // Titles imported before genres existed: nothing checked yet.
+    await pool.query('DELETE FROM item_tags WHERE item_id = ANY($1)', [[ids.game, ids.movie]]);
+    await pool.query('UPDATE items SET genres_checked_at = NULL WHERE id = ANY($1)', [[ids.game, ids.movie]]);
+    const { backfillGenres } = await import('../server/services/genres.js');
+    const r = await backfillGenres({ log: () => {} });
+    assert.ok(r.checked >= 2);
+    const names = async (id) => (await guest('GET', `/items/${id}`)).data.tags.map((t) => t.name).sort();
+    // IGDB genres + themes, "Role-playing (RPG)" → "RPG".
+    assert.deepEqual(await names(ids.game), ['Fantasy', 'Horror', 'RPG']);
+    assert.deepEqual(await names(ids.movie), ['Drama', 'Science Fiction']);
+    assert.equal((await backfillGenres({ log: () => {} })).checked, 0, 'nothing left to do');
+
+    await admin('PUT', `/admin/items/${ids.game}/tags`, { tags: ['Fantasy', 'RPG', 'Cozy'] });
+    await admin('POST', `/admin/items/${ids.game}/refresh`);
+    assert.deepEqual(await names(ids.game), ['Cozy', 'Fantasy', 'RPG']);
+  });
+
+  test('browse grids combine filters: genres (all of them) and new / coming soon', async () => {
+    const scifi = await genreId('Science Fiction');
+    const drama = await genreId('Drama');
+    const comedy = await genreId('Comedy');
+    const ofGrid = async (q) => (await guest('GET', `/items?type=movie${q}`)).data;
+
+    let r = await ofGrid(`&tags=${scifi}`);
+    assert.deepEqual(r.items.map((i) => i.title), ['The Long Orbit']);
+    assert.equal(r.total, 1);
+    r = await ofGrid(`&tags=${scifi},${drama}`);
+    assert.equal(r.total, 1);
+    r = await ofGrid(`&tags=${scifi},${comedy}`);
+    assert.equal(r.total, 0, 'a movie needs every chosen genre');
+    r = await ofGrid('&tags=nonsense,-4');
+    assert.ok(r.total > 1, 'bad ids are ignored');
+
+    // "New" uses the admin's badge setting (30 days at this point): The Long Orbit is from 2021.
+    await admin('PUT', `/admin/items/${ids.fresh}/tags`, { tags: ['Drama'] });
+    r = await ofGrid(`&when=new&tags=${drama}`);
+    assert.deepEqual(r.items.map((i) => i.id), [ids.fresh]);
+    r = await ofGrid(`&when=soon`);
+    assert.ok(r.items.every((i) => i.releaseDate > new Date().toISOString().slice(0, 10)));
+    assert.ok(r.items.some((i) => i.id === ids.future));
+  });
+
+  test('shelves can be narrowed by genres: New releases + Drama', async () => {
+    const drama = await genreId('Drama');
+    const before = (await admin('GET', '/admin/shelves')).data.pages.movie;
+    const shelves = [
+      { title: 'New dramas', kind: 'new', filterTagIds: [drama] },
+      { title: 'Sci-fi', kind: 'tag', tagId: await genreId('Science Fiction'), filterTagIds: [drama] },
+      { title: 'Everything', kind: 'all', filterTagIds: [drama] },
+    ];
+    assert.equal((await admin('PUT', '/admin/shelves/movie', { shelves: [{ title: 'x', kind: 'new', filterTagIds: [1, 2, 3, 4, 5, 6] }] })).status, 400);
+    let r = await admin('PUT', '/admin/shelves/movie', { shelves });
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.data.shelves[0].filterTags.map((t) => t.name), ['Drama']);
+    assert.deepEqual(r.data.shelves[2].filterTags, [], 'the full grid has its own filters');
+
+    r = await guest('GET', '/shelves/movie');
+    assert.deepEqual(r.data.shelves[0].items.map((i) => i.id), [ids.fresh]);
+    assert.deepEqual(r.data.shelves[1].items.map((i) => i.title), ['The Long Orbit']);
+
+    await admin('PUT', '/admin/shelves/movie', { shelves: before.map((s) => ({ ...s, filterTagIds: s.filterTags.map((t) => t.id) })) });
+  });
+
+  test('profile lists say when each title was added and last changed (for sorting)', async () => {
+    const { items } = (await guest('GET', '/users/alice/shows')).data;
+    assert.ok(items.length);
+    for (const i of items) {
+      assert.ok(i.me.addedAt && i.me.updatedAt, i.title);
+      assert.ok(i.me.addedAt <= i.me.updatedAt);
+    }
+    const movies = (await guest('GET', '/users/alice/movies')).data.items;
+    assert.ok(movies.every((i) => i.me.addedAt));
+  });
+});

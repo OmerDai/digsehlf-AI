@@ -1,18 +1,19 @@
 // /u/:username and /u/:username/:tab — a member's profile.
-// Tabs: overview (stats + favorites), movies, shows, games, ratings, likes,
-// reviews, followers, following, and — on your own profile — your watchlist.
+// Stats and favorites are always on top. Tabs: movies (default), shows, games,
+// ratings, likes, reviews, followers, following, and — on your own profile —
+// your watchlist. Title lists can be sorted (date added, release, A–Z…) either way.
 import { api } from '../api.js';
 import { posterCard, showBadge } from '../components/card.js';
 import { followButton } from '../components/feed.js';
 import { reviewCard, userAvatar } from '../components/reviews.js';
 import { h, icon, replace } from '../dom.js';
 import { TYPE_PLURAL, formatDate, formatTotalTime, plural } from '../format.js';
+import { posterImage } from '../ui.js';
 import { navigate, setTitle } from '../router.js';
 import { state } from '../state.js';
 import { watchlistView } from './watchlist.js';
 
 const TABS = [
-  ['overview', 'Overview'],
   ['movies', 'Movies'],
   ['shows', 'TV Shows'],
   ['games', 'Games'],
@@ -78,7 +79,11 @@ function statTile({ label, value, sub, href, type }) {
 
 function grid(items, { emptyText, captions } = {}) {
   if (!items.length) return h('p', { class: 'muted shelf-empty' }, emptyText);
-  return h('div', { class: 'poster-grid' }, items.map((item) => posterCard(item, captions?.(item))));
+  return h(
+    'div',
+    { class: 'poster-grid' },
+    items.map((item) => posterCard(item, captions?.(item))),
+  );
 }
 
 function userList(users, emptyText) {
@@ -98,15 +103,113 @@ function userList(users, emptyText) {
   );
 }
 
-export async function profilePage({ params }) {
+/** Favorites: always on the profile, three small rows (movies, shows, games). */
+function favoritesPanel(favorites, isMe) {
+  const groups = ['movie', 'show', 'game'].filter((type) => favorites[type].length || isMe);
+  if (!groups.some((type) => favorites[type].length) && !isMe) return null;
+  return h(
+    'section',
+    { class: 'fav-panel glass', 'aria-label': 'Favorites' },
+    h('h2', { class: 'fav-panel-title' }, icon('star'), 'Favorites'),
+    h(
+      'div',
+      { class: 'fav-groups' },
+      groups.map((type) =>
+        h(
+          'div',
+          { class: `fav-group type-${type}` },
+          h('h3', {}, h('span', { class: 'spine-dot', 'aria-hidden': 'true' }), TYPE_PLURAL[type]),
+          favorites[type].length
+            ? h(
+                'div',
+                { class: 'fav-minis' },
+                favorites[type].map((item) =>
+                  h('a', { class: 'fav-mini', href: `/item/${item.id}`, title: item.title }, posterImage(item.posterUrl, item.title)),
+                ),
+              )
+            : h('p', { class: 'muted small fav-hint' }, 'Pick up to 5: tap ★ Favorite on any title you’ve started.'),
+        ),
+      ),
+    ),
+  );
+}
+
+// ── Sorting a member's title lists ──────────────────────────────────────
+// Each sort has a natural direction (newest first, A→Z…); "reverse" flips it.
+// Titles without a value (no rating, no date) always go last.
+const SORTS = {
+  added: { label: 'Date added', value: (i) => i.me?.addedAt, desc: true },
+  activity: { label: 'Last activity', value: (i) => i.me?.updatedAt, desc: true },
+  release: { label: 'Release date', value: (i) => i.releaseDate, desc: true },
+  title: { label: 'Title A–Z', value: (i) => i.title.toLowerCase(), desc: false },
+  rating: { label: 'Rating', value: (i) => i.me?.rating, desc: true },
+  length: { label: 'Length', value: (i) => (i.type === 'show' ? (i.episodeCount || 0) * (i.runtimeMinutes || 0) || null : i.runtimeMinutes), desc: true },
+};
+const SORTED_TABS = ['movies', 'shows', 'games', 'ratings', 'likes'];
+const defaultSort = (tab) => (tab === 'ratings' ? 'rating' : 'added');
+
+function sortItems(items, key, reversed) {
+  const { value, desc } = SORTS[key];
+  const down = desc !== reversed;
+  return [...items].sort((a, b) => {
+    const x = value(a);
+    const y = value(b);
+    if (x == null || y == null) return x == null && y == null ? a.title.localeCompare(b.title) : x == null ? 1 : -1;
+    const order = typeof x === 'number' ? x - y : String(x).localeCompare(String(y));
+    return (down ? -order : order) || a.title.localeCompare(b.title);
+  });
+}
+
+function sortBar({ key, reversed, ratingLabel, onChange }) {
+  const select = h(
+    'select',
+    { class: 'select select--small', 'aria-label': 'Sort by' },
+    Object.entries(SORTS).map(([id, s]) => h('option', { value: id, selected: id === key }, id === 'rating' ? ratingLabel : s.label)),
+  );
+  const flip = h(
+    'button',
+    {
+      type: 'button',
+      class: `btn btn--ghost btn--small sort-flip${reversed ? ' is-reversed' : ''}`,
+      'aria-pressed': String(reversed),
+      title: 'Reverse the order',
+    },
+    icon('down'),
+    h('span', { class: 'sort-flip-text' }, sortDirectionText(key, reversed)),
+  );
+  select.addEventListener('change', () => onChange(select.value, false));
+  flip.addEventListener('click', () => onChange(key, !reversed));
+  return h('div', { class: 'sort-bar' }, h('label', { class: 'inline-field' }, h('span', { class: 'muted small' }, 'Sort'), select), flip);
+}
+
+function sortDirectionText(key, reversed) {
+  const down = SORTS[key].desc !== reversed;
+  const words = {
+    added: ['Newest first', 'Oldest first'],
+    activity: ['Most recent first', 'Least recent first'],
+    release: ['Newest first', 'Oldest first'],
+    title: ['Z → A', 'A → Z'],
+    rating: ['Highest first', 'Lowest first'],
+    length: ['Longest first', 'Shortest first'],
+  }[key];
+  return down ? words[0] : words[1];
+}
+
+export async function profilePage({ params, query }) {
   const username = params.username;
-  const tab = TABS.some(([id]) => id === (params.tab || 'overview')) ? params.tab || 'overview' : 'overview';
+  // Old links to the removed "overview" tab land on Movies.
+  const tab = TABS.some(([id]) => id === params.tab) ? params.tab : 'movies';
   const profile = await api(`/users/${encodeURIComponent(username)}`);
   const { user, stats, isMe } = profile;
   const base = `/u/${encodeURIComponent(user.username)}`;
   setTitle(isMe ? 'Your profile' : user.username);
 
-  const followers = h('a', { href: `${base}/followers`, class: 'follow-count' }, h('b', {}, String(stats.followers)), stats.followers === 1 ? ' follower' : ' followers');
+  const followers = h(
+    'a',
+    { href: `${base}/followers`, class: 'follow-count' },
+    h('b', {}, String(stats.followers)),
+    stats.followers === 1 ? ' follower' : ' followers',
+  );
   const hero = h(
     'section',
     { class: 'profile-hero glass' },
@@ -151,7 +254,13 @@ export async function profilePage({ params }) {
       href: `${base}/shows`,
       type: 'show',
     }),
-    statTile({ label: 'Games completed', value: stats.gamesCompleted, sub: stats.gamesPlaying ? `${stats.gamesPlaying} playing` : null, href: `${base}/games`, type: 'game' }),
+    statTile({
+      label: 'Games completed',
+      value: stats.gamesCompleted,
+      sub: stats.gamesPlaying ? `${stats.gamesPlaying} playing` : null,
+      href: `${base}/games`,
+      type: 'game',
+    }),
     statTile({ label: 'Ratings', value: stats.ratings, href: `${base}/ratings` }),
     statTile({ label: 'Likes', value: stats.likes, href: `${base}/likes` }),
     statTile({ label: 'Reviews', value: stats.reviews, href: `${base}/reviews` }),
@@ -161,35 +270,54 @@ export async function profilePage({ params }) {
     'nav',
     { class: 'tabs', 'aria-label': 'Profile sections' },
     TABS.filter(([, , o]) => !o?.mineOnly || isMe).map(([id, label]) =>
-      h('a', { class: `tab${id === tab ? ' is-active' : ''}`, href: id === 'overview' ? base : `${base}/${id}`, 'aria-current': id === tab ? 'page' : null }, label),
+      h(
+        'a',
+        { class: `tab${id === tab ? ' is-active' : ''}`, href: id === 'movies' ? base : `${base}/${id}`, 'aria-current': id === tab ? 'page' : null },
+        label,
+      ),
     ),
   );
 
-  const body = await tabBody({ tab, profile, username: user.username, isMe });
-  return h('div', { class: 'profile-page' }, hero, tiles, tabs, h('div', { class: 'tab-body' }, body));
+  const sort = {
+    key: SORTS[query?.get('sort')] ? query.get('sort') : defaultSort(tab),
+    reversed: query?.get('order') === 'reversed',
+    ratingLabel: isMe ? 'Your rating' : `${user.username}'s rating`,
+  };
+  const bodyEl = h('div', { class: 'tab-body' });
+  if (SORTED_TABS.includes(tab)) {
+    // Load once; re-sorting only redraws (and keeps the choice in the address).
+    const { items } = await api(`/users/${encodeURIComponent(user.username)}/${tab}`);
+    const draw = () => {
+      const bar =
+        items.length
+          ? sortBar({
+              ...sort,
+              onChange: (key, reversed) => {
+                sort.key = key;
+                sort.reversed = reversed;
+                const q = new URLSearchParams();
+                if (key !== defaultSort(tab)) q.set('sort', key);
+                if (reversed) q.set('order', 'reversed');
+                history.replaceState(null, '', `${location.pathname}${q.size ? `?${q}` : ''}`);
+                draw();
+              },
+            })
+          : null;
+      replace(bodyEl, bar, listTab({ tab, items: sortItems(items, sort.key, sort.reversed), username: user.username, isMe }));
+    };
+    draw();
+  } else {
+    replace(bodyEl, await tabBody({ tab, username: user.username, isMe }));
+  }
+  return h('div', { class: 'profile-page' }, hero, tiles, favoritesPanel(profile.favorites, isMe), tabs, bodyEl);
 }
 
-async function tabBody({ tab, profile, username, isMe }) {
-  const load = () => api(`/users/${encodeURIComponent(username)}/${tab}`);
+/** The title-list tabs, already sorted. Games and shows keep their two groups. */
+function listTab({ tab, items, username, isMe }) {
   switch (tab) {
-    case 'overview': {
-      const sections = ['movie', 'show', 'game'].map((type) => {
-        const list = profile.favorites[type];
-        return h(
-          'section',
-          { class: `fav-row type-${type}` },
-          h('h3', {}, h('span', { class: 'spine-dot', 'aria-hidden': 'true' }), `Favorite ${TYPE_PLURAL[type].toLowerCase()}`),
-          list.length
-            ? h('div', { class: 'fav-grid' }, list.map((item) => posterCard(item)))
-            : h('p', { class: 'muted fav-empty' }, isMe ? 'Pick up to 5 — tap ★ Favorite on any title you’ve started.' : 'None yet.'),
-        );
-      });
-      return h('div', { class: 'favorites' }, h('h2', { class: 'favorites-title' }, icon('star'), 'Favorites'), sections);
-    }
     case 'movies':
-      return grid((await load()).items, { emptyText: isMe ? "You haven't watched any movies yet." : `${username} hasn't watched any movies yet.` });
+      return grid(items, { emptyText: isMe ? "You haven't watched any movies yet." : `${username} hasn't watched any movies yet.` });
     case 'games': {
-      const { items } = await load();
       const playing = items.filter((i) => i.me.status === 'in_progress');
       const done = items.filter((i) => i.me.status === 'completed');
       return h(
@@ -201,7 +329,6 @@ async function tabBody({ tab, profile, username, isMe }) {
       );
     }
     case 'shows': {
-      const { items } = await load();
       const watching = items.filter((i) => i.me.status === 'in_progress');
       const finished = items.filter((i) => i.me.status === 'completed');
       const progress = (i) => ({ caption: `${i.me.watchedCount} / ${plural(i.me.airedCount, 'episode')}`, badge: isMe ? showBadge(i) : null });
@@ -215,13 +342,25 @@ async function tabBody({ tab, profile, username, isMe }) {
       );
     }
     case 'ratings':
-      return grid((await load()).items, { emptyText: 'No ratings yet.', captions: (i) => ({ caption: `Rated ${i.me.rating}` }) });
+      return grid(items, { emptyText: 'No ratings yet.', captions: (i) => ({ caption: `Rated ${i.me.rating}` }) });
     case 'likes':
-      return grid((await load()).items, { emptyText: 'No likes yet.' });
+      return grid(items, { emptyText: 'No likes yet.' });
+    default:
+      return null;
+  }
+}
+
+async function tabBody({ tab, username, isMe }) {
+  const load = () => api(`/users/${encodeURIComponent(username)}/${tab}`);
+  switch (tab) {
     case 'reviews': {
       const { reviews } = await load();
       return reviews.length
-        ? h('div', { class: 'review-list review-list--profile' }, reviews.map((r) => h('div', { class: 'review-with-poster' }, r.item ? posterCard(r.item) : null, reviewCard(r, { showItem: true }))))
+        ? h(
+            'div',
+            { class: 'review-list review-list--profile' },
+            reviews.map((r) => h('div', { class: 'review-with-poster' }, r.item ? posterCard(r.item) : null, reviewCard(r, { showItem: true }))),
+          )
         : h('p', { class: 'muted shelf-empty' }, 'No reviews yet.');
     }
     case 'followers':

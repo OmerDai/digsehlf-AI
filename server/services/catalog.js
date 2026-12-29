@@ -20,10 +20,12 @@ SELECT i.id, i.type, i.title, i.poster_url, i.release_date, i.runtime_minutes, i
        pr.watched_count, pr.watched_minutes,
        nx.id AS next_id, nx.season_number AS next_season, nx.episode_number AS next_episode,
        nx.title AS next_title, nx.air_date AS next_air_date,
-       tg.names AS tags, ui.favorite_at
+       tg.names AS tags, tg.genres, ui.favorite_at, ui.created_at AS added_at, ui.updated_at AS my_updated_at,
+       pr.first_watched, pr.last_watched
   FROM items i
   LEFT JOIN LATERAL (
-       SELECT array_agg(t.name ORDER BY t.name) AS names
+       SELECT array_agg(t.name ORDER BY t.name) AS names,
+              array_agg(t.name ORDER BY t.name) FILTER (WHERE t.is_genre) AS genres
          FROM item_tags it JOIN tags t ON t.id = it.tag_id WHERE it.item_id = i.id
   ) tg ON true
   LEFT JOIN LATERAL (
@@ -43,7 +45,8 @@ SELECT i.id, i.type, i.title, i.poster_url, i.release_date, i.runtime_minutes, i
   LEFT JOIN LATERAL (
        SELECT count(*)::int AS watched_count,
               coalesce(sum(coalesce(e.runtime_minutes, i.runtime_minutes, 0)), 0)::int AS watched_minutes,
-              max(e.season_number * 10000 + e.episode_number) AS furthest
+              max(e.season_number * 10000 + e.episode_number) AS furthest,
+              min(ue.watched_at) AS first_watched, max(ue.watched_at) AS last_watched
          FROM user_episodes ue JOIN episodes e ON e.id = ue.episode_id
         WHERE ue.user_id = $1::int AND e.item_id = i.id
   ) pr ON i.type = 'show' AND $1::int IS NOT NULL
@@ -82,6 +85,14 @@ export function badgeLabel(badge, settings = currentBadgeSettings()) {
   return null;
 }
 
+/** The earliest / latest of some dates that may be missing, as ISO strings (or null). */
+function pickDate(pick, ...dates) {
+  const times = dates.filter(Boolean).map((d) => new Date(d).getTime());
+  return times.length ? new Date(pick(...times)).toISOString() : null;
+}
+const earliest = (...dates) => pickDate(Math.min, ...dates);
+const latest = (...dates) => pickDate(Math.max, ...dates);
+
 /** Turn a database row from CARD_SQL into the JSON a poster card needs. */
 function toCard(row, userId) {
   const card = {
@@ -94,6 +105,7 @@ function toCard(row, userId) {
     keyPeople: row.key_people || null, // director / creator / game director
     studio: row.studio,
     tags: row.tags || [],
+    genres: row.genres || [],
     badge: badgeFor(row.release_date),
   };
   card.badgeLabel = badgeLabel(card.badge);
@@ -113,6 +125,9 @@ function toCard(row, userId) {
       inWatchlist: Boolean(row.in_watchlist),
       watchlistAddedAt: row.watchlist_added_at,
       favorite: Boolean(row.favorite_at),
+      // For sorting a member's lists: when they first added it, and their latest change.
+      addedAt: earliest(row.added_at, row.first_watched),
+      updatedAt: latest(row.my_updated_at, row.last_watched),
     };
     if (row.type === 'show') {
       card.me.watchedCount = row.watched_count ?? 0;
@@ -144,8 +159,9 @@ export async function listCards({ userId = null, where = 'TRUE', params = [], so
   return rows.map((row) => toCard(row, userId));
 }
 
-export async function countItems(type) {
-  const row = await one('SELECT count(*) AS n FROM items WHERE type = $1', [type]);
+/** How many items match a listCards-style condition ($1 is unused here, so start at $2). */
+export async function countCards({ where = 'TRUE', params = [] } = {}) {
+  const row = await one(`SELECT count(*)::int AS n FROM items i WHERE $1::int IS NULL AND (${where})`, [null, ...params]);
   return row.n;
 }
 

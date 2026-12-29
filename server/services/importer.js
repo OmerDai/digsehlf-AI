@@ -9,6 +9,7 @@ import { HttpError, conflict } from '../lib/errors.js';
 import { mapLimit } from './sources/http.js';
 import * as igdb from './sources/igdb.js';
 import * as tmdb from './sources/tmdb.js';
+import { applyGenres } from './genres.js';
 
 export const sourceFor = (type) => (type === 'game' ? 'igdb' : 'tmdb');
 
@@ -110,11 +111,12 @@ async function save({ source, sourceId, data }) {
          studio = coalesce(EXCLUDED.studio, items.studio),
          source_url = EXCLUDED.source_url, source_status = EXCLUDED.source_status,
          last_refreshed_at = now(), updated_at = now()
-       RETURNING id, (xmax = 0) AS created`,
+       RETURNING id, (xmax = 0) AS created, genres_checked_at`,
       [item.type, item.title, item.releaseDate, item.runtimeMinutes, item.description, item.posterUrl, item.studio,
         source, sourceId, item.sourceUrl, item.sourceStatus],
     );
     const itemId = saved.id;
+    if (data.genres && !saved.genres_checked_at) await applyGenres(db, itemId, data.genres);
 
     // People: insert new ones, keep existing rows (and their ids) up to date.
     const personIds = new Map();

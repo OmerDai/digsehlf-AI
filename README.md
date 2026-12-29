@@ -89,6 +89,8 @@ server/
     ai.js             optional AI helper (Claude) that drafts a franchise for an admin to review
     settings.js       admin settings, e.g. how long the "New" / "Soon" badges last
     data-checks.js    finds imported data that looks wrong (titles far longer than usual)
+    genres.js         genres from TMDB/IGDB (stored as tags marked as genres), filled in for older titles
+    filters.js        the filters grids and shelves share: "has all these genres/tags", new, coming soon
     search.js         site-wide search
     support.js        member ↔ team messages
     import-log.js     the import history
@@ -132,6 +134,16 @@ updated in place (matched by season + episode number), so nobody's progress is e
 - **Filling a franchise:** from a TMDB collection (imports the movies, overview and background picture), or with the
   optional **AI helper**: with `ANTHROPIC_API_KEY` set, Claude drafts a description, tagline, watch order and lists.
   Nothing is saved until an admin reviews the draft and applies the parts they want. Each draft is one paid API call.
+- **Genres** come from TMDB and IGDB (IGDB themes like Horror and Comedy count too) and are stored as tags marked
+  as genres, with names tidied so all three types share them ("Sci-Fi & Fantasy" → Science Fiction + Fantasy).
+  A title gets its genres once, on import; titles imported earlier get theirs in the background when the server
+  starts. After that, admins own them: a genre removed in the editor doesn't come back on refresh.
+- **Filters combine.** The full grid on Movies / TV Shows / Games filters by New, Coming soon and any genres or tags
+  (a title must have all of them), e.g. `/movies?when=new&tags=12`. Any shelf can be narrowed the same way in
+  Admin → Pages & shelves ("Only with"), so *New releases* + *Comedy* is a "New comedies" shelf; its "See all"
+  opens the grid with the same filters. Genres on a title page link to the grid filtered by that genre.
+- **Profiles:** stats and favorites are always on top (no Overview tab; Movies opens first). Title lists sort by
+  date added, last activity, release date, title, rating or length, and each sort can be reversed.
 - **Length check** (Admin → Length check): imports aren't reviewed by a person, so a wrong time to beat or runtime
   can slip in. The page lists titles longer than 3× (or 2×, 5×, 10×) the *usual* length of their type, the median,
   which a few broken titles can't pull up. For shows the length is the typical episode. Fix a title in the editor or
@@ -158,7 +170,7 @@ public profiles with stats (time per type), favorites and tabs; follows, reviews
 franchises; tags and admin-chosen shelves for Home / Movies / TV Shows / Games; episode ratings 1–10;
 richer people pages; admin user management, support messages and import history; franchise lists (release order,
 top rated, phases), franchise artwork, TMDB collection fill and the AI draft helper; editable release badges;
-a length check that flags titles much longer than usual.
+a length check that flags titles much longer than usual; genres, combined filters, filtered shelves and sortable profile lists.
 
 **Not built (decided against for now):** a **Delete item** button. Deleting a title also deletes everyone's progress,
 likes and ratings for it, so it needs a decision first.

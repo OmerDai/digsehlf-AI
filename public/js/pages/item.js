@@ -225,7 +225,10 @@ export async function itemPage({ params, query }) {
       ...data.franchises.map((f) =>
         h('a', { class: 'chip chip--franchise', href: `/franchise/${f.id}` }, icon('layers'), f.parent ? [h('span', { class: 'muted' }, `${f.parent.name} › `), f.name] : f.name),
       ),
-      ...data.tags.map((t) => h('span', { class: 'chip chip--tag' }, icon('tag'), t.name)),
+      // Genres and tags open the full grid filtered by them.
+      ...data.tags.map((t) =>
+        h('a', { class: `chip ${t.isGenre ? 'chip--genre' : 'chip--tag'}`, href: `${TYPE_PATH[item.type]}?tags=${t.id}#all`, title: `More ${TYPE_PLURAL[item.type].toLowerCase()} like this` }, t.isGenre ? null : icon('tag'), t.name),
+      ),
     ];
     return list.length ? h('div', { class: 'item-chips' }, list) : null;
   }

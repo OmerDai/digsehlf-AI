@@ -88,7 +88,21 @@ document.addEventListener('click', (e) => e.target.closest('a[href^="/support"],
 let closeMenuOnOutsideClick = () => {};
 document.addEventListener('click', (e) => closeMenuOnOutsideClick(e.target));
 
+// "My profile" sits with Movies / TV Shows / Video Games in the middle of the top bar.
+function drawProfileLink() {
+  document.querySelector('.nav-links .nav-profile')?.remove();
+  if (!state.user) return;
+  const href = `/u/${encodeURIComponent(state.user.username)}`;
+  const link = h('a', { class: 'nav-profile', href, 'data-nav': href }, icon('user'), 'Profile');
+  if (location.pathname.startsWith(href)) {
+    link.classList.add('is-active');
+    link.setAttribute('aria-current', 'page');
+  }
+  document.querySelector('.nav-links').append(link);
+}
+
 function drawAccount() {
+  drawProfileLink();
   const slot = document.getElementById('nav-account');
   if (!state.user) {
     const next = location.pathname.startsWith('/login') || location.pathname.startsWith('/register') ? '' : `?next=${encodeURIComponent(location.pathname)}`;

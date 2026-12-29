@@ -77,6 +77,7 @@ export async function fetchMovie(id) {
       .slice(0, 25)
       .map((c) => ({ person: person(c), role: MOVIE_JOBS[c.job] })),
     episodes: [],
+    genres: (m.genres || []).map((g) => g.name),
   };
 }
 
@@ -118,7 +119,14 @@ export async function fetchShow(id) {
     })),
     crew: crew.slice(0, 15),
     episodes,
+    genres: (s.genres || []).map((g) => g.name),
   };
+}
+
+/** Just the genre names of a movie or show (one small request). */
+export async function fetchGenres(type, id) {
+  const r = await tmdb(`/${type === 'show' ? 'tv' : 'movie'}/${encodeURIComponent(id)}`);
+  return (r.genres || []).map((g) => g.name);
 }
 
 /** Birthday and country for a person (one extra request per person). */

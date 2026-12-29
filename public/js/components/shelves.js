@@ -41,11 +41,19 @@ async function feedShelf(s) {
 function shelfHref(s) {
   if (s.kind === 'franchise') return `/franchise/${s.franchiseId}`;
   if (s.kind === 'continue') return state.user ? `/u/${encodeURIComponent(state.user.username)}/shows` : null;
-  return s.itemType ? TYPE_PATH[s.itemType] : null;
+  if (!s.itemType) return null;
+  // "See all" opens the full grid with the same filters, e.g. new comedies.
+  const q = new URLSearchParams();
+  const tags = [...(s.kind === 'tag' && s.tagId ? [s.tagId] : []), ...(s.filterTags || []).map((t) => t.id)];
+  if (tags.length) q.set('tags', [...new Set(tags)].join(','));
+  if (s.kind === 'new') q.set('when', 'new');
+  if (s.kind === 'upcoming') q.set('when', 'soon');
+  if (s.kind === 'recent') q.set('sort', 'added');
+  return q.size ? `${TYPE_PATH[s.itemType]}?${q}#all` : TYPE_PATH[s.itemType];
 }
 
 /** Turn the API's shelves into page sections, in order. */
-export async function renderShelves(shelves, { page, sort }) {
+export async function renderShelves(shelves, { page, sort, filters }) {
   const sections = await Promise.all(
     shelves.map(async (s) => {
       if (s.kind === 'feed') return feedShelf(s);
@@ -54,7 +62,7 @@ export async function renderShelves(shelves, { page, sort }) {
           if (!s.itemType) return null;
           return h('section', { class: `shelf type-${s.itemType}` }, h('a', { class: 'btn btn--ghost browse-all-btn', href: TYPE_PATH[s.itemType] }, `Browse all ${TYPE_PLURAL[s.itemType].toLowerCase()} →`));
         }
-        return posterGrid({ type: page, sort, title: s.title });
+        return posterGrid({ type: page, sort, filters, title: s.title });
       }
       if (!s.items?.length) return null; // empty shelves are hidden
       return shelf({

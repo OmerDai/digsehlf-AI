@@ -20,10 +20,10 @@ export function setNotFound(page) {
   notFoundPage = page;
 }
 
-export function navigate(url, { replace: replaceState = false } = {}) {
+export function navigate(url, { replace: replaceState = false, scroll = true } = {}) {
   if (replaceState) history.replaceState(null, '', url);
   else history.pushState(null, '', url);
-  render();
+  render({ scroll });
 }
 
 export function loginUrl() {
