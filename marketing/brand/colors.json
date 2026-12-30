@@ -1,0 +1,14 @@
+{
+  "night": "#060c1a",
+  "navy": "#0d1a33",
+  "green": "#44f565",
+  "teal": "#2dd4bf",
+  "violet": "#a78bfa",
+  "paper": "#eaf0fa",
+  "muted": "#9ba9c2",
+  "onWhite": {
+    "green": "#0a7d2c",
+    "teal": "#0d9488",
+    "violet": "#7c5cf0"
+  }
+}
