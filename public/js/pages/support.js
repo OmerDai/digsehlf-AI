@@ -19,7 +19,7 @@ function threadRow(t, base, { showUser }) {
       'span',
       { class: 'thread-text' },
       h('b', { class: 'thread-subject' }, t.subject, t.unread ? h('span', { class: 'unread-dot', 'aria-label': 'New reply' }) : null),
-      h('span', { class: 'muted thread-last' }, showUser && t.user ? `${t.user.username}: ` : '', t.lastMessage ?? ''),
+      h('span', { class: 'muted thread-last' }, showUser && t.user ? `${t.user.username}: ` : showUser && t.guest ? `${t.guest.name || t.guest.email} (visitor): ` : '', t.lastMessage ?? ''),
     ),
     h('span', { class: 'muted thread-time' }, timeAgo(t.updatedAt)),
   );
@@ -60,7 +60,13 @@ function conversation({ data, asAdmin, base, onRefresh }) {
         'div',
         {},
         h('h1', {}, thread.subject),
-        h('p', { class: 'muted' }, asAdmin && thread.user ? ['From ', h('a', { href: `/u/${encodeURIComponent(thread.user.username)}` }, thread.user.username), ' · '] : null, thread.status === 'open' ? 'Open' : 'Closed — writing again reopens it'),
+        h(
+          'p',
+          { class: 'muted' },
+          asAdmin && thread.user ? ['From ', h('a', { href: `/u/${encodeURIComponent(thread.user.username)}` }, thread.user.username), ' · '] : null,
+          asAdmin && thread.guest ? ['From a visitor without an account: ', h('b', {}, thread.guest.name ? `${thread.guest.name} <${thread.guest.email}>` : thread.guest.email), ' · Your reply is emailed to them · '] : null,
+          thread.status === 'open' ? 'Open' : 'Closed — writing again reopens it',
+        ),
       ),
       toggle,
     ),
@@ -84,8 +90,10 @@ function conversation({ data, asAdmin, base, onRefresh }) {
           e.preventDefault();
           busy(send, async () => {
             try {
-              onRefresh(await api(`${path}/messages`, { method: 'POST', body: { body: textarea.value } }));
-              toast('Message sent');
+              const result = await api(`${path}/messages`, { method: 'POST', body: { body: textarea.value } });
+              onRefresh(result);
+              if (result.emailed === false) toast(`Saved, but email isn't set up on the server: write to ${thread.guest.email} yourself.`, 'error');
+              else toast(result.emailed ? `Sent to ${thread.guest.email}` : 'Message sent');
             } catch (error) {
               inlineMessage(msg, error.message);
             }
@@ -122,7 +130,7 @@ export async function supportPage() {
   return h(
     'div',
     { class: 'support-page' },
-    h('div', { class: 'page-head' }, h('div', {}, h('h1', {}, 'Contact the team'), h('p', { class: 'muted' }, 'Found a problem or a wrong detail? Write to the DigShelf admins — answers show up here.'))),
+    h('div', { class: 'page-head' }, h('div', {}, h('h1', {}, 'Contact the team'), h('p', { class: 'muted' }, 'Found a problem, a wrong detail or a review that breaks the rules? Write to the DigShelf admins — answers show up here.'))),
     h(
       'div',
       { class: 'support-layout' },

@@ -7,7 +7,10 @@ import { adminDashboard } from './pages/admin/dashboard.js';
 import { adminEditor } from './pages/admin/editor.js';
 import { adminImport } from './pages/admin/import.js';
 import { adminItems } from './pages/admin/items.js';
-import { loginPage, registerPage } from './pages/auth.js';
+import { contactPage, forgotPasswordPage, loginPage, registerPage, resetPasswordPage, verifyEmailPage } from './pages/auth.js';
+import { privacyPage, termsPage } from './pages/legal.js';
+import { settingsPage, verifyBanner } from './pages/settings.js';
+import { adminReports } from './pages/admin/reports.js';
 import { browsePage } from './pages/browse.js';
 import { homePage } from './pages/home.js';
 import { itemPage } from './pages/item.js';
@@ -38,6 +41,13 @@ route('/item/:id', itemPage);
 route('/person/:id', personPage);
 route('/login', loginPage);
 route('/register', registerPage);
+route('/forgot-password', forgotPasswordPage);
+route('/reset-password', resetPasswordPage);
+route('/verify-email', verifyEmailPage);
+route('/contact', contactPage);
+route('/privacy', privacyPage);
+route('/terms', termsPage);
+route('/settings', settingsPage, { auth: true });
 route('/search', searchPage);
 route('/franchises', franchisesPage);
 route('/franchise/:id', franchisePage);
@@ -62,6 +72,7 @@ route('/admin/users', adminUsers, { auth: true, admin: true });
 route('/admin/support', adminSupportPage, { auth: true, admin: true });
 route('/admin/support/:id', adminSupportThreadPage, { auth: true, admin: true });
 route('/admin/history', adminHistory, { auth: true, admin: true });
+route('/admin/reports', adminReports, { auth: true, admin: true });
 route('/admin/checks', adminChecks, { auth: true, admin: true });
 route('/import', importPage, { auth: true });
 setNotFound(notFoundPage);
@@ -85,7 +96,7 @@ async function refreshBadges() {
 }
 setInterval(refreshBadges, 60_000);
 addEventListener('popstate', refreshBadges);
-document.addEventListener('click', (e) => e.target.closest('a[href^="/support"], a[href^="/admin/support"]') && setTimeout(refreshBadges, 800));
+document.addEventListener('click', (e) => e.target.closest('a[href^="/support"], a[href^="/admin/support"], a[href^="/admin/reports"]') && setTimeout(refreshBadges, 800));
 
 let closeMenuOnOutsideClick = () => {};
 document.addEventListener('click', (e) => closeMenuOnOutsideClick(e.target));
@@ -105,6 +116,7 @@ function drawProfileLink() {
 
 function drawAccount() {
   drawProfileLink();
+  verifyBanner();
   const slot = document.getElementById('nav-account');
   if (!state.user) {
     const next = location.pathname.startsWith('/login') || location.pathname.startsWith('/register') ? '' : `?next=${encodeURIComponent(location.pathname)}`;
@@ -119,6 +131,7 @@ function drawAccount() {
     h('a', { href: `/u/${encodeURIComponent(state.user.username)}/watchlist`, role: 'menuitem' }, icon('bookmark'), 'Watchlist'),
     h('a', { href: '/feed', role: 'menuitem' }, icon('users'), 'Feed'),
     h('a', { href: '/import', role: 'menuitem' }, icon('download'), 'Import history'),
+    h('a', { href: '/settings', role: 'menuitem' }, icon('gear'), 'Settings'),
     h('a', { href: '/support', role: 'menuitem' }, icon('mail'), 'Contact the team', badges.support ? h('span', { class: 'menu-count' }, String(badges.support)) : null),
     isAdmin() ? h('a', { href: '/admin', role: 'menuitem' }, icon('edit'), 'Admin', badges.adminInbox ? h('span', { class: 'menu-count' }, String(badges.adminInbox)) : null) : null,
     h('button', { type: 'button', role: 'menuitem', onclick: logout }, icon('arrow'), 'Log out'),

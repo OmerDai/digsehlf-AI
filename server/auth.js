@@ -73,7 +73,7 @@ export async function endSession(req, res) {
 
 /**
  * Middleware: reads the session cookie and sets
- *   req.user           — { id, username, email, role } or null
+ *   req.user           — { id, username, email, role, emailVerified } or null
  *   req.sessionExpired — true when a cookie was sent but its session is over
  */
 export async function loadSession(req, res, next) {
@@ -83,7 +83,7 @@ export async function loadSession(req, res, next) {
   if (!token) return next();
 
   const row = await one(
-    `SELECT s.token_hash, s.expires_at, u.id, u.username, u.email, u.role
+    `SELECT s.token_hash, s.expires_at, u.id, u.username, u.email, u.role, u.email_verified_at
        FROM sessions s JOIN users u ON u.id = s.user_id
       WHERE s.token_hash = $1`,
     [hashToken(token)],
@@ -94,7 +94,8 @@ export async function loadSession(req, res, next) {
     return next();
   }
 
-  req.user = { id: row.id, username: row.username, email: row.email, role: row.role };
+  req.user = { id: row.id, username: row.username, email: row.email, role: row.role, emailVerified: Boolean(row.email_verified_at) };
+  req.sessionHash = row.token_hash;
 
   // Sliding expiry: once half the session has passed, extend it.
   const remaining = row.expires_at.getTime() - Date.now();
@@ -124,4 +125,9 @@ export function requireAdmin(req, res, next) {
 
 export function publicUser(user) {
   return user ? { id: user.id, username: user.username, role: user.role } : null;
+}
+
+/** What members see about themselves (never sent about anyone else). */
+export function selfUser(user) {
+  return user ? { ...publicUser(user), email: user.email, emailVerified: Boolean(user.emailVerified ?? user.email_verified_at) } : null;
 }

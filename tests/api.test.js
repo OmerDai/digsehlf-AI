@@ -10,6 +10,7 @@ process.env.IGDB_CLIENT_SECRET = 'test-secret';
 process.env.ADMIN_EMAILS = 'admin@example.com';
 process.env.AUTO_REFRESH_HOURS = '0';
 process.env.ANTHROPIC_API_KEY = 'test-anthropic-key';
+process.env.NODE_ENV = 'test';
 
 const { installFakeSources, airMoreEpisodes, aiRequests } = await import('./fixtures/fake-sources.js');
 installFakeSources();
@@ -18,6 +19,11 @@ const { migrate } = await import('../server/migrate.js');
 const { createApp } = await import('../server/app.js');
 const { refreshStaleItems } = await import('../server/services/auto-refresh.js');
 const { waitForJob } = await import('../server/services/bulk-import.js');
+const { sentMail } = await import('../server/services/mailer.js');
+
+/** The newest email sent to an address, and the token in its link. */
+const lastMail = (to) => sentMail().filter((m) => m.to === to).at(-1);
+const tokenOf = (mail) => new URL(mail.url).searchParams.get('token');
 
 let server;
 let base;
@@ -61,17 +67,34 @@ const ids = {};
 describe('accounts', () => {
   test('sign up, duplicate names, login, me', async () => {
     let r = await admin('POST', '/auth/register', { username: 'boss', email: 'admin@example.com', password: 'longpassword' });
+    assert.equal(r.status, 400, 'the terms must be accepted');
+    r = await admin('POST', '/auth/register', { username: 'boss', email: 'admin@example.com', password: 'longpassword', acceptTerms: true });
     assert.equal(r.status, 201);
-    assert.equal(r.data.user.role, 'admin');
-
-    r = await alice('POST', '/auth/register', { username: 'alice', email: 'alice@example.com', password: 'alicepass1' });
+    // An email on ADMIN_EMAILS only becomes admin once its owner proves it's theirs.
     assert.equal(r.data.user.role, 'user');
-    r = await bob('POST', '/auth/register', { username: 'ALICE', email: 'other@example.com', password: 'whatever12' });
+    assert.equal(r.data.user.emailVerified, false);
+    assert.equal((await admin('GET', '/admin/overview')).status, 403);
+    const mail = lastMail('admin@example.com');
+    const { unclaimedAdminEmails } = await import('../server/services/accounts.js');
+    assert.deepEqual(await unclaimedAdminEmails(), ['admin@example.com']);
+    assert.match(mail.subject, /confirm/i);
+    r = await guest('POST', '/auth/verify-email', { token: tokenOf(mail) });
+    assert.equal(r.status, 200);
+    r = await admin('GET', '/auth/me');
+    assert.equal(r.data.user.role, 'admin');
+    assert.equal(r.data.user.emailVerified, true);
+    assert.deepEqual((await admin('GET', '/admin/overview')).data.unclaimedAdminEmails, []);
+    r = await guest('POST', '/auth/verify-email', { token: tokenOf(mail) });
+    assert.equal(r.status, 400, 'a link works once');
+
+    r = await alice('POST', '/auth/register', { username: 'alice', email: 'alice@example.com', password: 'alicepass1', acceptTerms: true });
+    assert.equal(r.data.user.role, 'user');
+    r = await bob('POST', '/auth/register', { username: 'ALICE', email: 'other@example.com', password: 'whatever12', acceptTerms: true });
     assert.equal(r.status, 409);
     assert.match(r.data.error, /username is taken/);
-    r = await bob('POST', '/auth/register', { username: 'bob', email: 'bob@example.com', password: 'short' });
+    r = await bob('POST', '/auth/register', { username: 'bob', email: 'bob@example.com', password: 'short', acceptTerms: true });
     assert.equal(r.status, 400);
-    r = await bob('POST', '/auth/register', { username: 'bob', email: 'bob@example.com', password: 'bobpassword' });
+    r = await bob('POST', '/auth/register', { username: 'bob', email: 'bob@example.com', password: 'bobpassword', acceptTerms: true });
     assert.equal(r.status, 201);
 
     r = await guest('POST', '/auth/login', { login: 'alice', password: 'wrong-password' });
@@ -82,7 +105,7 @@ describe('accounts', () => {
 
   test('an expired session is reported as expired, not silently ignored', async () => {
     const temp = client();
-    await temp('POST', '/auth/register', { username: 'temp', email: 'temp@example.com', password: 'temppassword' });
+    await temp('POST', '/auth/register', { username: 'temp', email: 'temp@example.com', password: 'temppassword', acceptTerms: true });
     await pool.query(`UPDATE sessions SET expires_at = now() - interval '1 minute' WHERE user_id = (SELECT id FROM users WHERE username = 'temp')`);
     const r = await temp('PUT', '/me/items/1/watchlist', { inWatchlist: true });
     assert.equal(r.status, 401);
@@ -1103,7 +1126,7 @@ describe('members import their history from other sites', () => {
   test('match, review and add movies, shows and games: only adds, never overwrites, and is safe to repeat', async () => {
     const { waitForImport } = await import('../server/services/member-import.js');
     const carol = client();
-    await carol('POST', '/auth/register', { username: 'carol', email: 'carol@example.com', password: 'carolpass1' });
+    await carol('POST', '/auth/register', { username: 'carol', email: 'carol@example.com', password: 'carolpass1', acceptTerms: true });
     assert.equal((await guest('POST', '/me/import', { entries: [{ title: 'X', watched: true }] })).status, 401);
     assert.equal((await carol('POST', '/me/import', { entries: [] })).status, 400);
     const tooMany = Array.from({ length: 5001 }, (_, i) => ({ title: `Film ${i}`, watched: true }));
@@ -1187,5 +1210,219 @@ describe('members import their history from other sites', () => {
     assert.equal((await carol('GET', '/me/import')).data.import.summary.added, 0);
     assert.equal(await countRows(), before + 1, 'only the title skipped last time (now included) is new');
     assert.equal((await carol('GET', `/items/${ids.game}`)).data.me.status, 'in_progress', 'a want-to row never lowers a status');
+  });
+});
+
+describe('getting back in, account settings and privacy', () => {
+  const dave = client();
+
+  test('forgot password: an emailed link that works once and logs out everywhere', async () => {
+    let r = await dave('POST', '/auth/register', { username: 'dave', email: 'dave@example.com', password: 'davepass11', acceptTerms: true });
+    assert.equal(r.status, 201);
+    const otherDevice = client();
+    await otherDevice('POST', '/auth/login', { login: 'dave', password: 'davepass11' });
+
+    // Unknown addresses get the same answer, and no email.
+    const before = sentMail().length;
+    r = await guest('POST', '/auth/forgot-password', { email: 'nobody@example.com' });
+    assert.equal(r.status, 200);
+    assert.equal(sentMail().length, before);
+
+    r = await guest('POST', '/auth/forgot-password', { email: 'DAVE@example.com' });
+    assert.equal(r.status, 200);
+    const token = tokenOf(lastMail('dave@example.com'));
+    r = await guest('POST', '/auth/reset-password', { token, password: 'short' });
+    assert.equal(r.status, 400);
+    const fresh = client();
+    r = await fresh('POST', '/auth/reset-password', { token, password: 'brandnewpass' });
+    assert.equal(r.status, 200);
+    assert.equal(r.data.user.username, 'dave');
+    assert.equal(r.data.user.emailVerified, true, 'the link proves the email is theirs');
+    assert.equal((await fresh('POST', '/auth/reset-password', { token, password: 'again-again' })).status, 400, 'works once');
+    assert.equal((await otherDevice('GET', '/auth/me')).data.user, null, 'other sessions end');
+    assert.equal((await guest('POST', '/auth/login', { login: 'dave', password: 'davepass11' })).status, 401);
+    r = await dave('POST', '/auth/login', { login: 'dave', password: 'brandnewpass' });
+    assert.equal(r.status, 200);
+
+    // Expired links are refused.
+    await guest('POST', '/auth/forgot-password', { email: 'dave@example.com' });
+    await pool.query("UPDATE account_tokens SET expires_at = now() - interval '1 minute'");
+    r = await guest('POST', '/auth/reset-password', { token: tokenOf(lastMail('dave@example.com')), password: 'whatever123' });
+    assert.equal(r.status, 400);
+    assert.equal(r.data.code, 'TOKEN_EXPIRED');
+  });
+
+  test('admins make a reset link for a locked-out member', async () => {
+    const daveId = (await admin('GET', '/admin/users')).data.users.find((u) => u.username === 'dave').id;
+    assert.equal((await alice('POST', `/admin/users/${daveId}/reset-link`)).status, 403);
+    const { link } = (await admin('POST', `/admin/users/${daveId}/reset-link`)).data;
+    assert.match(link, /\/reset-password\?token=/);
+    const r = await client()('POST', '/auth/reset-password', { token: new URL(link).searchParams.get('token'), password: 'fromtheadmin' });
+    assert.equal(r.status, 200);
+    assert.equal((await dave('POST', '/auth/login', { login: 'dave', password: 'fromtheadmin' })).status, 200);
+  });
+
+  test('visitors without an account can contact the team, and replies are emailed', async () => {
+    let r = await guest('POST', '/auth/contact', { email: 'not-an-email', subject: 'Help', body: 'I am locked out' });
+    assert.equal(r.status, 400);
+    r = await guest('POST', '/auth/contact', { email: 'locked@example.com', name: 'Lou', subject: 'Locked out', body: 'I forgot my password and my email changed.' });
+    assert.equal(r.status, 201);
+    // A bot filling the hidden field is quietly ignored.
+    await guest('POST', '/auth/contact', { email: 'bot@example.com', subject: 'Buy', body: 'Cheap stuff', website: 'http://spam.example' });
+
+    const { threads } = (await admin('GET', '/admin/support')).data;
+    const thread = threads.find((t) => t.subject === 'Locked out');
+    assert.equal(thread.guest.email, 'locked@example.com');
+    assert.ok(!threads.some((t) => t.subject === 'Buy'));
+    r = await admin('GET', `/admin/support/${thread.id}`);
+    assert.equal(r.data.messages[0].author, 'Lou');
+    r = await admin('POST', `/admin/support/${thread.id}/messages`, { body: 'Here is how to get back in.' });
+    assert.equal(r.status, 200);
+    assert.equal(r.data.emailed, false, 'no email service in tests, so the admin is told to write themselves');
+    const mail = lastMail('locked@example.com');
+    assert.match(mail.text, /Here is how to get back in/);
+  });
+
+  test('members change their username, email and password', async () => {
+    let r = await dave('PUT', '/me/account/username', { username: 'alice' });
+    assert.equal(r.status, 409);
+    r = await dave('PUT', '/me/account/username', { username: 'davey' });
+    assert.equal(r.data.username, 'davey');
+    assert.equal((await guest('GET', '/users/davey')).status, 200);
+
+    r = await dave('PUT', '/me/account/password', { current: 'wrong-one', password: 'anotherpass1' });
+    assert.equal(r.status, 403);
+    const otherDevice = client();
+    await otherDevice('POST', '/auth/login', { login: 'davey', password: 'fromtheadmin' });
+    r = await dave('PUT', '/me/account/password', { current: 'fromtheadmin', password: 'anotherpass1' });
+    assert.equal(r.status, 200);
+    assert.equal((await dave('GET', '/auth/me')).data.user.username, 'davey', 'this session stays');
+    assert.equal((await otherDevice('GET', '/auth/me')).data.user, null, 'other sessions end');
+
+    // A new email changes only once its owner clicks the link sent to it.
+    r = await dave('PUT', '/me/account/email', { password: 'anotherpass1', email: 'bob@example.com' });
+    assert.equal(r.status, 409);
+    r = await dave('PUT', '/me/account/email', { password: 'anotherpass1', email: 'dave.new@example.com' });
+    assert.equal(r.status, 200);
+    assert.equal(r.data.email, 'dave@example.com');
+    assert.equal(r.data.pendingEmail, 'dave.new@example.com');
+    assert.match(lastMail('dave@example.com').subject, /email/i, 'the old address hears about it');
+    r = await guest('POST', '/auth/verify-email', { token: tokenOf(lastMail('dave.new@example.com')) });
+    assert.equal(r.data.changed, true);
+    r = await dave('GET', '/me/account');
+    assert.equal(r.data.email, 'dave.new@example.com');
+    assert.equal(r.data.pendingEmail, null);
+  });
+
+  test('confirming an ADMIN_EMAILS address you do not own is impossible', async () => {
+    // Someone signs up with an address on the admin list: no admin role, and the
+    // confirmation link goes to the real owner's inbox, not to them.
+    await pool.query("DELETE FROM users WHERE email = 'admin@example.com' AND username <> 'boss'");
+    const r = await dave('PUT', '/me/account/email', { password: 'anotherpass1', email: 'admin@example.com' });
+    assert.equal(r.status, 409, 'taken by the real admin');
+    assert.equal((await dave('GET', '/auth/me')).data.user.role, 'user');
+  });
+
+  test('reports, removing a review and blocking', async () => {
+    let r = await bob('PUT', `/me/items/${ids.movie}/review`, { body: 'Spoiler: everyone was a ghost the whole time.' });
+    assert.equal(r.status, 200);
+    const review = r.data.reviews.find((x) => x.user.username === 'bob');
+
+    assert.equal((await guest('POST', `/reviews/${review.id}/report`, { reason: 'spoilers' })).status, 401);
+    assert.equal((await bob('POST', `/reviews/${review.id}/report`, { reason: 'spoilers' })).status, 400, 'not your own');
+    assert.equal((await alice('POST', `/reviews/${review.id}/report`, { reason: 'nonsense' })).status, 400);
+    r = await alice('POST', `/reviews/${review.id}/report`, { reason: 'spoilers', note: 'Ruined it for me' });
+    assert.equal(r.status, 201);
+    await dave('POST', `/reviews/${review.id}/report`, { reason: 'other' });
+    await dave('POST', `/reviews/${review.id}/report`, { reason: 'spoilers' });
+
+    assert.equal((await alice('GET', '/admin/reports')).status, 403);
+    r = await admin('GET', '/admin/reports');
+    const report = r.data.reports.find((x) => x.reviewId === review.id);
+    assert.equal(report.reports.length, 2, 'one report per member');
+    assert.equal(report.reports[0].reasonLabel, 'Spoilers without warning');
+    assert.equal((await admin('GET', '/me/badges')).data.reports, 1);
+
+    // Dismiss, then a new report brings it back; then remove it.
+    r = await admin('POST', `/admin/reports/${review.id}/dismiss`);
+    assert.ok(!r.data.reports.some((x) => x.reviewId === review.id));
+    await alice('POST', `/reviews/${review.id}/report`, { reason: 'spoilers' });
+    assert.equal((await alice('DELETE', `/admin/reviews/${review.id}`, { reason: 'x' })).status, 403);
+    r = await admin('DELETE', `/admin/reviews/${review.id}`, { reason: 'Big spoiler without a warning' });
+    assert.equal(r.status, 200);
+    r = await guest('GET', `/items/${ids.movie}/reviews`);
+    assert.ok(!r.data.reviews.some((x) => x.id === review.id));
+    assert.equal((await admin('GET', '/admin/reports')).data.reports.length, 0);
+    // Bob is told why.
+    assert.equal((await bob('GET', '/me/badges')).data.support, 1);
+    const { threads } = (await bob('GET', '/me/support')).data;
+    const notice = (await bob('GET', `/me/support/${threads[0].id}`)).data;
+    assert.match(notice.thread.subject, /removed/);
+    assert.match(notice.messages[0].body, /Big spoiler without a warning/);
+
+    // Blocking: follows end both ways, reviews disappear for the blocker, no re-follow.
+    await bob('PUT', '/users/alice/follow', { following: true });
+    await alice('PUT', '/users/bob/follow', { following: true });
+    await bob('PUT', `/me/items/${ids.movie}/review`, { body: 'A calmer second take, no spoilers.' });
+    assert.equal((await alice('PUT', '/users/boss/block', { blocked: true })).status, 409, "admins can't be blocked");
+    assert.equal((await alice('PUT', '/users/alice/block', { blocked: true })).status, 400);
+    r = await alice('PUT', '/users/bob/block', { blocked: true });
+    assert.equal(r.status, 200);
+    assert.equal((await alice('GET', '/users/bob')).data.viewerBlocks, true);
+    assert.equal((await alice('GET', '/users/bob')).data.viewerFollows, false);
+    assert.ok(!(await bob('GET', '/users/bob/following')).data.users.some((u) => u.username === 'alice'));
+    assert.equal((await bob('PUT', '/users/alice/follow', { following: true })).status, 409);
+    assert.ok(!(await alice('GET', `/items/${ids.movie}/reviews`)).data.reviews.some((x) => x.user.username === 'bob'));
+    assert.ok((await guest('GET', `/items/${ids.movie}/reviews`)).data.reviews.some((x) => x.user.username === 'bob'));
+    assert.deepEqual((await alice('GET', '/me/account')).data.blocked.map((u) => u.username), ['bob']);
+    await alice('PUT', '/users/bob/block', { blocked: false });
+    assert.ok((await alice('GET', `/items/${ids.movie}/reviews`)).data.reviews.some((x) => x.user.username === 'bob'));
+  });
+
+  test('members download their data and delete their account', async () => {
+    const res = await fetch(base + '/api/me/account/export');
+    assert.equal(res.status, 401);
+    let r = await dave('GET', '/me/account/export');
+    assert.equal(r.status, 200);
+    assert.equal(r.data.account.username, 'davey');
+    assert.equal(r.data.account.email, 'dave.new@example.com');
+    assert.ok(Array.isArray(r.data.titles));
+    assert.ok(Array.isArray(r.data.reportsYouMade));
+    assert.ok(!JSON.stringify(r.data).includes('password_hash'));
+
+    assert.equal((await dave('DELETE', '/me/account', { password: 'wrong' })).status, 403);
+    r = await dave('DELETE', '/me/account', { password: 'anotherpass1' });
+    assert.equal(r.status, 200);
+    assert.equal((await dave('GET', '/auth/me')).data.user, null);
+    assert.equal((await guest('GET', '/users/davey')).status, 404);
+    assert.equal((await guest('POST', '/auth/login', { login: 'davey', password: 'anotherpass1' })).status, 401);
+    // The only admin can't leave the site without an admin.
+    r = await admin('DELETE', '/me/account', { password: 'longpassword' });
+    assert.equal(r.status, 409);
+    assert.equal(r.data.code, 'LAST_ADMIN');
+  });
+
+  test('shared links get their own title, description and picture; sitemap and robots', async () => {
+    const { item } = (await guest('GET', `/items/${ids.movie}`)).data;
+    let html = await (await fetch(`${base}/item/${ids.movie}`)).text();
+    assert.match(html, new RegExp(`<title>${item.title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[^<]*</title>`));
+    assert.match(html, /<meta property="og:image" content="https?:\/\/[^"]+"/);
+    assert.match(html, /<meta property="og:title"/);
+    assert.match(html, /<link rel="canonical" href="[^"]*\/item\//);
+    html = await (await fetch(`${base}/settings`)).text();
+    assert.match(html, /noindex/);
+    html = await (await fetch(`${base}/`)).text();
+    assert.match(html, /og-image\.png/);
+    assert.match(html, /manifest\.webmanifest/);
+
+    const robots = await (await fetch(`${base}/robots.txt`)).text();
+    assert.match(robots, /Disallow: \/admin/);
+    assert.match(robots, /Sitemap: http/);
+    const sitemap = await (await fetch(`${base}/sitemap.xml`)).text();
+    assert.match(sitemap, /<urlset/);
+    assert.ok(sitemap.includes(`/item/${ids.movie}</loc>`));
+    for (const file of ['/og-image.png', '/apple-touch-icon.png', '/icon-192.png', '/icon-512.png', '/manifest.webmanifest']) {
+      assert.equal((await fetch(base + file)).status, 200, file);
+    }
   });
 });

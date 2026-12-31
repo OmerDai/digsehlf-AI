@@ -4,7 +4,10 @@ import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadSession } from './auth.js';
+import { refreshIfOverdue } from './services/auto-refresh.js';
+import { renderPage, robotsTxt, sitemapXml } from './services/seo.js';
 import { HttpError } from './lib/errors.js';
+import { accountRoutes } from './routes/account.js';
 import { adminRoutes } from './routes/admin.js';
 import { authRoutes } from './routes/auth.js';
 import { catalogRoutes } from './routes/catalog.js';
@@ -65,8 +68,13 @@ export function createApp() {
     next();
   });
   api.use(loadSession);
+  api.use((req, res, next) => {
+    refreshIfOverdue(); // catches up after the server slept through its timer
+    next();
+  });
   api.get('/health', (req, res) => res.json({ ok: true }));
   api.use('/auth', authRoutes);
+  api.use('/me/account', accountRoutes);
   api.use('/me', trackingRoutes);
   api.use('/admin', adminRoutes);
   api.use(catalogRoutes);
@@ -79,10 +87,13 @@ export function createApp() {
   // ── Frontend ── (one HTML page; the browser-side router shows the right screen)
   // "no-cache" means: the browser may keep a copy but must check with us first
   // (a quick "not modified" answer), so a new deploy shows up on the next page load.
+  app.get('/robots.txt', (req, res) => res.type('text/plain').set('Cache-Control', 'public, max-age=3600').send(robotsTxt(req)));
+  app.get('/sitemap.xml', async (req, res) => res.type('application/xml').set('Cache-Control', 'public, max-age=3600').send(await sitemapXml(req)));
   app.use(express.static(publicDir, { index: false, cacheControl: false, setHeaders: (res) => res.set('Cache-Control', 'no-cache') }));
-  app.get(/^\/(?!api\/).*/, (req, res) => {
+  // Every page gets its own title, description and preview picture (see services/seo.js).
+  app.get(/^\/(?!api\/).*/, async (req, res) => {
     res.set('Cache-Control', 'no-cache');
-    res.sendFile(path.join(publicDir, 'index.html'));
+    res.type('html').send(await renderPage(req));
   });
 
   // ── Errors ──

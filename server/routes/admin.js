@@ -18,6 +18,8 @@ import * as tmdb from '../services/sources/tmdb.js';
 import { badgeSettings, saveBadgeSettings } from '../services/settings.js';
 import * as shelves from '../services/shelves.js';
 import * as support from '../services/support.js';
+import * as accounts from '../services/accounts.js';
+import * as moderation from '../services/moderation.js';
 
 export const adminRoutes = Router();
 adminRoutes.use(requireAdmin);
@@ -36,6 +38,7 @@ adminRoutes.get('/overview', async (req, res) => {
     crewRoles: CREW_ROLES,
     lastAutoRefresh: await lastAutoRefresh(),
     lengthFlags: await checks.lengthCheckCount(),
+    unclaimedAdminEmails: await accounts.unclaimedAdminEmails(),
   });
 });
 
@@ -408,11 +411,27 @@ adminRoutes.put('/settings/badges', async (req, res) => {
   res.json({ badges: await saveBadgeSettings(req.body) });
 });
 
+// ── Reported reviews ─────────────────────────────────────────────────────
+adminRoutes.get('/reports', async (req, res) => {
+  res.json({ reports: await moderation.openReports() });
+});
+
+adminRoutes.post('/reports/:reviewId/dismiss', async (req, res) => {
+  await moderation.dismissReports(idParam(req.params.reviewId, 'Review'));
+  res.json({ reports: await moderation.openReports() });
+});
+
+/** Remove any member's review (from the reports page or straight from a title page). */
+adminRoutes.delete('/reviews/:id', async (req, res) => {
+  const { itemId } = await moderation.removeReview(req.user, idParam(req.params.id, 'Review'), { reason: req.body.reason });
+  res.json({ ok: true, itemId });
+});
+
 // ── Users ───────────────────────────────────────────────────────────────
 adminRoutes.get('/users', async (req, res) => {
   const q = (text(req.query.q, 'Search', { max: 200 }) ?? '').replace(/[\\%_]/g, (c) => `\\${c}`);
   const users = await many(
-    `SELECT u.id, u.username, u.email, u.role, u.created_at,
+    `SELECT u.id, u.username, u.email, u.role, u.created_at, u.email_verified_at,
             (SELECT max(created_at) FROM sessions s WHERE s.user_id = u.id) AS last_login,
             (SELECT count(*)::int FROM user_items ui WHERE ui.user_id = u.id AND (ui.status <> 'not_started' OR ui.liked OR ui.rating IS NOT NULL)) AS tracked,
             (SELECT count(*)::int FROM user_episodes ue WHERE ue.user_id = u.id) AS episodes,
@@ -429,6 +448,7 @@ adminRoutes.get('/users', async (req, res) => {
       id: u.id,
       username: u.username,
       email: u.email,
+      emailVerified: Boolean(u.email_verified_at),
       role: u.role,
       joined: u.created_at,
       lastLogin: u.last_login,
@@ -450,13 +470,24 @@ adminRoutes.post('/users', async (req, res) => {
   if (typeof password !== 'string' || password.length < 8 || password.length > 200) throw badRequest('Passwords need 8–200 characters.');
   const taken = await one('SELECT lower(username) = lower($1) AS name_taken FROM users WHERE lower(username) = lower($1) OR lower(email) = lower($2) LIMIT 1', [username, email]);
   if (taken) throw conflict(taken.name_taken ? 'That username is taken.' : 'An account with that email already exists.');
-  const user = await one('INSERT INTO users (username, email, password_hash, role) VALUES ($1, $2, $3, $4) RETURNING id', [
+  const user = await one('INSERT INTO users (username, email, password_hash, role) VALUES ($1, $2, $3, $4) RETURNING id, username, email', [
     username,
     email,
     await hashPassword(password),
     role,
   ]);
+  await accounts.sendVerification(user, req); // so they can reset the password themselves later
   res.status(201).json({ userId: user.id });
+});
+
+/**
+ * A one-time link (24 hours) for a member who is locked out (e.g. their email address is gone).
+ * The admin passes it on; using it sets a new password and logs the member out everywhere.
+ */
+adminRoutes.post('/users/:id/reset-link', async (req, res) => {
+  const id = idParam(req.params.id, 'User');
+  const link = await accounts.adminResetLink(id, req);
+  res.json({ link });
 });
 
 adminRoutes.patch('/users/:id', async (req, res) => {

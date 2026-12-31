@@ -1,6 +1,7 @@
 // Support messages: a member writes to the DigShelf team, admins answer.
 import { many, one, run, transaction } from '../db.js';
 import { HttpError, badRequest, notFound } from '../lib/errors.js';
+import { sendMail } from './mailer.js';
 
 const MAX_BODY = 4000;
 
@@ -19,6 +20,8 @@ function threadJson(t, asAdmin) {
     createdAt: t.created_at,
     updatedAt: t.updated_at,
     user: t.username ? { id: t.user_id, username: t.username } : undefined,
+    // Visitors who wrote without an account: answered by email.
+    guest: t.guest_email && asAdmin ? { email: t.guest_email, name: t.guest_name } : undefined,
     unread: asAdmin ? t.last_user_message > t.admin_read_at : t.last_admin_message > t.user_read_at,
     lastMessage: t.last_body ?? null,
   };
@@ -29,7 +32,7 @@ const THREAD_SQL = `
          (SELECT max(created_at) FROM support_messages m WHERE m.thread_id = t.id AND NOT m.from_admin) AS last_user_message,
          (SELECT max(created_at) FROM support_messages m WHERE m.thread_id = t.id AND m.from_admin) AS last_admin_message,
          (SELECT body FROM support_messages m WHERE m.thread_id = t.id ORDER BY m.id DESC LIMIT 1) AS last_body
-    FROM support_threads t JOIN users u ON u.id = t.user_id`;
+    FROM support_threads t LEFT JOIN users u ON u.id = t.user_id`;
 
 export async function listThreads({ userId = null, status = null }) {
   const rows = await many(
@@ -60,7 +63,7 @@ export async function getThread(threadId, viewer) {
       body: m.body,
       fromAdmin: m.from_admin,
       // Members see "DigShelf team", admins see which admin answered.
-      author: m.from_admin ? (asAdmin ? m.username ?? 'Admin' : 'DigShelf team') : m.username,
+      author: m.from_admin ? (asAdmin ? m.username ?? 'Admin' : 'DigShelf team') : m.username ?? t.guest_name ?? t.guest_email ?? 'Visitor',
       createdAt: m.created_at,
     })),
   };
@@ -81,7 +84,7 @@ export async function createThread(user, { subject, body }) {
 
 export async function addMessage(threadId, viewer, body) {
   const text = readBody(body);
-  const t = await one('SELECT user_id FROM support_threads WHERE id = $1', [threadId]);
+  const t = await one('SELECT user_id, guest_email, guest_name, subject FROM support_threads WHERE id = $1', [threadId]);
   const asAdmin = t && viewer.role === 'admin' && t.user_id !== viewer.id;
   if (!t || (!asAdmin && t.user_id !== viewer.id)) throw notFound('Conversation not found.');
   await transaction(async (db) => {
@@ -94,7 +97,30 @@ export async function addMessage(threadId, viewer, body) {
       [threadId],
     );
   });
-  return getThread(threadId, viewer);
+  // A visitor without an account gets the answer by email (they can reply to it).
+  let emailed = null;
+  if (asAdmin && t.guest_email) {
+    emailed = await sendMail({
+      to: t.guest_email,
+      subject: `Re: ${t.subject}`,
+      paragraphs: [`Hi${t.guest_name ? ` ${t.guest_name}` : ''},`, text, '— The DigShelf team'],
+      footer: 'You wrote to us through the contact form on DigShelf.',
+    });
+  }
+  return { ...(await getThread(threadId, viewer)), emailed };
+}
+
+/** The contact form for visitors who aren't logged in (e.g. locked out of their account). */
+export async function createGuestThread({ email, name, subject, body }) {
+  const cleanSubject = typeof subject === 'string' ? subject.trim().slice(0, 120) : '';
+  if (!cleanSubject) throw badRequest('Add a short subject.');
+  const text = readBody(body);
+  const open = await one(`SELECT count(*)::int AS n FROM support_threads WHERE lower(guest_email) = lower($1) AND status = 'open'`, [email]);
+  if (open.n >= 5) throw new HttpError(429, 'You already have messages waiting for an answer. We’ll reply by email.', 'TOO_MANY');
+  await transaction(async (db) => {
+    const t = await db.one('INSERT INTO support_threads (guest_email, guest_name, subject) VALUES ($1, $2, $3) RETURNING id', [email, name || null, cleanSubject]);
+    await db.run('INSERT INTO support_messages (thread_id, sender_id, from_admin, body) VALUES ($1, NULL, false, $2)', [t.id, text]);
+  });
 }
 
 export async function setThreadStatus(threadId, status) {
@@ -113,11 +139,13 @@ export async function unreadCounts(user) {
   if (user.role === 'admin') {
     const inbox = await one(
       `SELECT count(*)::int AS n FROM support_threads t
-        WHERE t.status = 'open' AND t.user_id <> $1
+        WHERE t.status = 'open' AND t.user_id IS DISTINCT FROM $1
           AND EXISTS (SELECT 1 FROM support_messages m WHERE m.thread_id = t.id AND NOT m.from_admin AND m.created_at > t.admin_read_at)`,
       [user.id],
     );
-    result.adminInbox = inbox.n;
+    const reports = await one('SELECT count(DISTINCT review_id)::int AS n FROM review_reports WHERE dismissed_at IS NULL');
+    result.adminInbox = inbox.n + reports.n;
+    result.reports = reports.n;
   }
   return result;
 }

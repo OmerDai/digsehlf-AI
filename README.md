@@ -20,7 +20,9 @@ cp .env.example .env      # then fill in DATABASE_URL, the API keys and ADMIN_EM
 npm run dev               # http://localhost:3000 (tables are created automatically)
 ```
 
-Sign up with an email listed in `ADMIN_EMAILS` and you're an admin. To promote someone later:
+Sign up with an email listed in `ADMIN_EMAILS` and confirm it from the email DigShelf sends you: you're then an admin.
+(Admin is only granted once the address is confirmed, so nobody can claim it by typing your email.) Locally, without
+an email key, the confirmation link is printed in the server's console. To promote someone later:
 `npm run make-admin -- <username or email>`.
 
 ### API keys
@@ -29,6 +31,10 @@ Sign up with an email listed in `ADMIN_EMAILS` and you're an admin. To promote s
 |---|---|---|---|
 | TMDB | Movies, TV shows, episodes, people | themoviedb.org → Settings → API → *API Read Access Token* (or the *API Key*) | `TMDB_READ_TOKEN` |
 | IGDB | Video games | dev.twitch.tv/console/apps → register an app → Client ID + secret | `IGDB_CLIENT_ID`, `IGDB_CLIENT_SECRET` |
+
+| Resend | Account emails: confirm address, password reset, replies to visitors | resend.com → API Keys (free plan: 3,000 emails/month). Verify your own domain there to send from it | `RESEND_API_KEY`, `MAIL_FROM` |
+
+Also set `SITE_URL` (e.g. `https://digshelf.com`) so links in emails, shared links and the sitemap use your real address.
 
 Keys only ever live on the server. The browser never sees them; it only talks to DigShelf's own `/api`.
 Both sources are credited in the footer and on each item page, as their terms ask.
@@ -49,13 +55,32 @@ Postgres, with a fake TMDB/IGDB (`tests/fixtures/fake-sources.js`, fictional tit
 1. **Database:** create a free Postgres on Neon (or Supabase / Render / Railway) and copy its connection string
    (keep `?sslmode=require` on the end).
 2. **App:** push this repo to GitHub, then on [Render](https://render.com) choose *New → Blueprint* and pick the repo.
-   `render.yaml` sets everything up; Render asks for `DATABASE_URL`, the API keys and `ADMIN_EMAILS`.
-   (Any Node host works; there is also a `Dockerfile`.)
-3. Open the site, sign up with your admin email, and fill the catalog from **Admin → Bulk import**
-   (e.g. the 200 most popular movies), or add single titles from **Admin → Import a title**.
+   `render.yaml` sets everything up; Render asks for `DATABASE_URL`, the API keys, `ADMIN_EMAILS`, `SITE_URL`
+   and `RESEND_API_KEY`. (Any Node host works; there is also a `Dockerfile`.)
+3. Open the site, sign up with **every** email in `ADMIN_EMAILS` and confirm each one. Until an address on the list
+   is claimed, whoever confirms it first becomes an admin; **Admin** shows a warning while any is unclaimed.
+4. Fill the catalog from **Admin → Bulk import** (e.g. the 200 most popular movies), or add single titles from
+   **Admin → Import a title**.
 
-**Automatic updates** run inside the server every 6 hours (`AUTO_REFRESH_HOURS`). Free hosts that sleep when idle
-won't run them reliably, so you can also schedule `npm run refresh` (a Render Cron Job, or any scheduler).
+**Hosting plan.** `render.yaml` uses Render's *Starter* plan (about $7/month). The free plan sleeps after 15 idle
+minutes, so the next visitor waits up to a minute, and automatic updates can't run while it sleeps.
+
+**Automatic updates** run inside the server every 6 hours (`AUTO_REFRESH_HOURS`). If the server was asleep or
+restarted and missed one, the next visit starts it (at most once every 10 minutes). You can also schedule
+`npm run refresh` (a Render Cron Job, or any scheduler).
+
+### Before you earn money from the site
+
+- **TMDB:** the free API is for non-commercial use. Ads, subscriptions or paid features need a commercial agreement:
+  ask TMDB through themoviedb.org → Settings → API (or their sales contact). Their terms also ask for their logo with
+  the attribution in the footer.
+- **IGDB / Twitch:** IGDB's API is free for non-commercial use; commercial use needs a partnership agreement with
+  Twitch. Check the current Twitch Developer Agreement and IGDB terms before monetising.
+- **Wikidata** data is CC0 (free for any use).
+- Ad networks (e.g. Google AdSense) require a privacy policy (DigShelf has one at `/privacy`); if you add ads or
+  analytics, update `/privacy` (`public/js/pages/legal.js`), and in the EU/UK you'll need a cookie-consent banner.
+
+This is practical guidance, not legal advice: have the privacy policy and terms checked before launch.
 
 ---
 
@@ -71,7 +96,8 @@ server/
   migrate.js          applies server/migrations/*.sql in order, once each
   migrations/         the database schema
   routes/
-    auth.js           /api/auth      sign up, log in, log out, who am I
+    auth.js           /api/auth      sign up, log in, log out, who am I, confirm email, password reset, visitor contact
+    account.js        /api/me/account  change username/email/password, download data, delete account (logged in)
     catalog.js        /api           browse, item page, person page                 (public)
     social.js         /api           search, profiles, reviews, franchises, shelves (public reads)
     tracking.js       /api/me        status, likes, ratings, favorites, episodes, reviews, feed, support (logged in)
@@ -92,12 +118,17 @@ server/
     genres.js         genres from TMDB/IGDB (stored as tags marked as genres), filled in for older titles
     filters.js        the filters grids and shelves share: "has all these genres/tags", new, coming soon
     search.js         site-wide search
-    support.js        member ↔ team messages
+    support.js        member ↔ team messages (and visitors without an account, answered by email)
+    accounts.js       email confirmation, password reset, account settings, data export, who becomes admin
+    mailer.js         sends account emails through Resend (prints them to the console in development)
+    moderation.js     review reports, admin removal (the author is told why), blocking
+    seo.js            per-page title/description/picture for shared links, sitemap.xml, robots.txt
     import-log.js     the import history
     people.js         fills in bio, nationality and awards in the background
     sources/          tmdb.js, igdb.js, wikidata.js: turn each API's answer into one common shape
 public/
-  index.html          the single page shell (top bar, footer)
+  index.html          the single page shell (top bar, footer); the server fills in each page's title and share tags
+  manifest.webmanifest, icon-*.png, apple-touch-icon.png, og-image.png   home-screen icons and the default share picture
   css/app.css         all styles, organized in numbered sections
   js/app.js           routes + top bar
   js/router.js        tiny client-side router
@@ -166,7 +197,10 @@ updated in place (matched by season + episode number), so nobody's progress is e
 
 - Passwords are hashed with scrypt. Sessions are random tokens in an httpOnly, SameSite cookie;
   only a SHA-256 hash is stored. Sessions expire after 7 idle days, and the site says so when it happens.
-- Changes must be same-origin JSON requests. Login and sign-up are rate-limited.
+- Changes must be same-origin JSON requests. Login, sign-up, password reset and emails are rate-limited.
+- Email links (confirm, reset, change of email) are single-use random tokens; only their hash is stored. Reset links
+  last an hour, end every other session, and confirm the address. The reset form never says whether an email exists.
+- Changing the password, email or deleting the account asks for the current password.
 - Everything under `/api/me` uses the logged-in user's id, so users can only change their own data.
   `/api/admin` is admins-only.
 - The frontend builds the page with `h()`, which always inserts text as text, so database content can't inject HTML.
@@ -181,7 +215,11 @@ public profiles with stats (time per type), favorites and tabs; follows, reviews
 franchises; tags and admin-chosen shelves for Home / Movies / TV Shows / Games; episode ratings 1–10;
 richer people pages; admin user management, support messages and import history; franchise lists (release order,
 top rated, phases), franchise artwork, TMDB collection fill and the AI draft helper; editable release badges;
-a length check that flags titles much longer than usual; genres, combined filters, filtered shelves and sortable profile lists.
+a length check that flags titles much longer than usual; genres, combined filters, filtered shelves and sortable profile lists;
+importing history from other sites; email confirmation, password reset (by email or an admin-made link) and a contact form
+for visitors; account settings (username, email, password, blocked members, data download, account deletion);
+privacy policy and terms with consent at sign-up; review reports, admin removal with a note to the author, blocking;
+per-page titles/descriptions/pictures for shared links, a sitemap, robots.txt, and home-screen icons.
 
 **Not built (decided against for now):** a **Delete item** button. Deleting a title also deletes everyone's progress,
 likes and ratings for it, so it needs a decision first.
@@ -190,4 +228,4 @@ likes and ratings for it, so it needs a decision first.
 - IGDB has no people credits, so imported games bring their studio and time-to-beat; admins add the game director from the editor.
 - TV "Specials" (season 0) are skipped on import, to keep progress counts meaningful.
 - Refreshing a title from its source replaces admin edits to its details (manually added cast/crew are kept).
-- Profiles are public (except the watchlist). There is no private-profile option yet.
+- Profiles are public (except the watchlist); the sign-up page and Settings say so. There is no private-profile option yet.

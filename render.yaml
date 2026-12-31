@@ -4,7 +4,9 @@ services:
   - type: web
     name: digshelf
     runtime: node
-    plan: free
+    # "starter" never sleeps. On "free", the server sleeps after 15 idle minutes: the next
+    # visitor waits ~a minute for it to wake, and automatic updates only catch up on visits.
+    plan: starter
     buildCommand: npm ci --omit=dev
     startCommand: npm start
     healthCheckPath: /api/health
@@ -22,4 +24,10 @@ services:
       - key: ADMIN_EMAILS
         sync: false
       - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: SITE_URL            # e.g. https://digshelf.onrender.com or your own domain
+        sync: false
+      - key: RESEND_API_KEY      # email: sign-up confirmation, password reset (resend.com)
+        sync: false
+      - key: MAIL_FROM           # e.g. DigShelf <hello@yourdomain.com>, on a domain verified in Resend
         sync: false

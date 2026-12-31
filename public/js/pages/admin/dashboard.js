@@ -41,6 +41,20 @@ export async function adminDashboard() {
     'div',
     { class: 'admin-page' },
     adminHead('Admin', 'Manage the DigShelf catalog.', null),
+    overview.unclaimedAdminEmails?.length
+      ? h(
+          'div',
+          { class: 'admin-warning glass' },
+          icon('lock'),
+          h(
+            'p',
+            {},
+            h('b', {}, 'Claim your admin emails. '),
+            `These addresses are on the server's ADMIN_EMAILS list but no confirmed account uses them yet: ${overview.unclaimedAdminEmails.join(', ')}. `,
+            'Whoever signs up with one and confirms it becomes an admin. Sign up with each (and confirm it), or remove it from ADMIN_EMAILS on the server.',
+          ),
+        )
+      : null,
     h(
       'div',
       { class: 'stat-tiles' },
@@ -63,8 +77,9 @@ export async function adminDashboard() {
       section('/admin/shelves', 'grid', 'Pages & shelves', 'Choose which rows appear on Home, Movies, TV Shows and Games — and their order. How long “New” and “Soon” badges last. Tags.'),
       section('/admin/checks', 'clock', overview.lengthFlags ? `Length check · ${overview.lengthFlags} to look at` : 'Length check', 'Titles much longer than usual for their type — often a wrong import, like a game listed at 900 hours.'),
       section('/admin/franchises', 'layers', 'Franchises', 'Group titles into franchises (like the MCU inside Marvel) in watch order.'),
-      section('/admin/users', 'users', 'Users', 'See every member, add or remove accounts and choose who is an admin.'),
-      section('/admin/support', 'mail', badges.adminInbox ? `Messages · ${badges.adminInbox} new` : 'Messages', 'Problems and questions sent by members. Reply as the DigShelf team.'),
+      section('/admin/users', 'users', 'Users', 'See every member, add or remove accounts, choose who is an admin, and make a password-reset link for someone locked out.'),
+      section('/admin/support', 'mail', badges.adminInbox - (badges.reports ?? 0) ? `Messages · ${badges.adminInbox - (badges.reports ?? 0)} new` : 'Messages', 'Problems and questions from members and visitors. Reply as the DigShelf team.'),
+      section('/admin/reports', 'flag', badges.reports ? `Reported reviews · ${badges.reports}` : 'Reported reviews', 'Reviews members flagged. Remove them (the author is told why) or dismiss the report.'),
       section('/admin/history', 'history', 'Import history', 'Who imported, bulk-imported or refreshed what, and when.'),
     ),
     h(

@@ -5,8 +5,8 @@ import { api } from '../api.js';
 import { h, icon, replace } from '../dom.js';
 import { formatDate, ratingLevel, startVerb } from '../format.js';
 import { loginUrl } from '../router.js';
-import { state } from '../state.js';
-import { busy, confirmDialog, inlineMessage, toast } from '../ui.js';
+import { isAdmin, state } from '../state.js';
+import { busy, confirmDialog, inlineMessage, openModal, toast } from '../ui.js';
 
 export function timeAgo(iso) {
   const seconds = (Date.now() - new Date(iso).getTime()) / 1000;
@@ -23,8 +23,73 @@ export function userAvatar(user, size = '') {
   return h('a', { class: `avatar avatar--link ${size}`.trim(), href: `/u/${encodeURIComponent(user.username)}`, 'aria-label': user.username }, user.username[0].toUpperCase());
 }
 
-export function reviewCard(review, { onEdit, onDelete, showItem = false } = {}) {
+let reasons = null;
+/** "Report this review": pick a reason, add a note if you like. Admins see it in Admin → Reports. */
+async function reportDialog(review) {
+  reasons ??= (await api('/report-reasons')).reasons;
+  const select = h('select', { class: 'input' }, reasons.map((r) => h('option', { value: r.id }, r.label)));
+  const note = h('textarea', { class: 'input textarea', rows: '3', maxlength: '500', placeholder: 'Anything the team should know? (optional)' });
+  const message = h('div', { 'aria-live': 'polite' });
+  openModal({
+    title: `Report ${review.user.username}’s review`,
+    content: h('div', { class: 'settings-form' }, h('label', { class: 'field' }, h('span', { class: 'field-label' }, 'What’s wrong with it?'), select), note, message, h('p', { class: 'muted small' }, 'Only admins see reports. The author isn’t told who reported it.')),
+    actions: [
+      { label: 'Cancel', className: 'btn--ghost', value: false },
+      {
+        label: 'Send report',
+        className: 'btn--accent',
+        onClick: async (close) => {
+          try {
+            await api(`/reviews/${review.id}/report`, { method: 'POST', body: { reason: select.value, note: note.value } });
+            close(true);
+            toast('Thanks. The team will take a look.');
+          } catch (error) {
+            inlineMessage(message, error.message);
+          }
+        },
+      },
+    ],
+  });
+}
+
+/** Admins remove anyone's review; the author gets a message saying why. */
+export function adminRemoveDialog(review, onRemoved) {
+  const reason = h('input', { class: 'input', maxlength: '500', placeholder: 'e.g. Spoilers without a warning' });
+  const message = h('div', { 'aria-live': 'polite' });
+  openModal({
+    title: `Remove ${review.user?.username ?? review.author?.username}’s review?`,
+    content: h('div', { class: 'settings-form' }, h('p', {}, 'The review is deleted and its author gets a message from the team with your reason.'), h('label', { class: 'field' }, h('span', { class: 'field-label' }, 'Reason (shown to the author)'), reason), message),
+    actions: [
+      { label: 'Cancel', className: 'btn--ghost', value: false },
+      {
+        label: 'Remove review',
+        className: 'btn--danger',
+        onClick: async (close) => {
+          try {
+            await api(`/admin/reviews/${review.id ?? review.reviewId}`, { method: 'DELETE', body: { reason: reason.value } });
+            close(true);
+            toast('Review removed; the author was told why.');
+            onRemoved?.();
+          } catch (error) {
+            inlineMessage(message, error.message);
+          }
+        },
+      },
+    ],
+  });
+}
+
+export function reviewCard(review, { onEdit, onDelete, onRemoved, showItem = false } = {}) {
   const level = ratingLevel(review.rating);
+  const others =
+    !review.mine && state.user
+      ? h(
+          'div',
+          { class: 'review-actions review-actions--others' },
+          h('button', { type: 'button', class: 'btn btn--ghost btn--small', onclick: () => reportDialog(review).catch((e) => toast(e.message, 'error')) }, icon('flag'), 'Report'),
+          isAdmin() ? h('button', { type: 'button', class: 'btn btn--ghost btn--small btn--danger-text', onclick: () => adminRemoveDialog(review, onRemoved) }, icon('trash'), 'Remove') : null,
+        )
+      : null;
   return h(
     'article',
     { class: 'review glass' },
@@ -49,7 +114,7 @@ export function reviewCard(review, { onEdit, onDelete, showItem = false } = {}) 
           h('button', { type: 'button', class: 'btn btn--ghost btn--small', onclick: onEdit }, icon('edit'), 'Edit'),
           h('button', { type: 'button', class: 'btn btn--ghost btn--small btn--danger-text', onclick: onDelete }, icon('trash'), 'Delete'),
         )
-      : null,
+      : others,
   );
 }
 
@@ -137,17 +202,20 @@ export function reviewsSection({ item, getData }) {
     replace(
       list,
       reviews.length
-        ? reviews.map((r) => reviewCard(r, { onEdit: () => ((editing = true), draw()), onDelete: remove }))
+        ? reviews.map((r) => reviewCard(r, { onEdit: () => ((editing = true), draw()), onDelete: remove, onRemoved: reload }))
         : h('p', { class: 'muted shelf-empty' }, 'No reviews yet.'),
     );
   }
 
-  api(`/items/${item.id}/reviews`)
-    .then((r) => {
-      reviews = r.reviews;
-      draw();
-    })
-    .catch(() => replace(list, h('p', { class: 'muted' }, "Couldn't load reviews.")));
+  function reload() {
+    return api(`/items/${item.id}/reviews`)
+      .then((r) => {
+        reviews = r.reviews;
+        draw();
+      })
+      .catch(() => replace(list, h('p', { class: 'muted' }, "Couldn't load reviews.")));
+  }
+  reload();
 
   return {
     el: h('section', { class: 'reviews-section', id: 'reviews' }, h('div', { class: 'section-head' }, h('h2', {}, 'Reviews ', count)), formSlot, list),

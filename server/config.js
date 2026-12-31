@@ -13,7 +13,7 @@ export const config = {
   databaseUrl: process.env.DATABASE_URL,
 
   sessionDays: number('SESSION_DAYS', 7),
-  // Comma-separated emails that become admins when they sign up or log in.
+  // Comma-separated emails that become admins once their owner confirms the address.
   adminEmails: (process.env.ADMIN_EMAILS || '')
     .split(',')
     .map((e) => e.trim().toLowerCase())
@@ -24,6 +24,14 @@ export const config = {
   igdbClientSecret: process.env.IGDB_CLIENT_SECRET || '',
   // Optional: turns on the AI helper that drafts franchise pages (Claude, by Anthropic).
   anthropicApiKey: process.env.ANTHROPIC_API_KEY || '',
+
+  // The site's public address, used in emailed links, share previews and the sitemap
+  // (e.g. https://digshelf.onrender.com). Without it, the address of the request is used.
+  siteUrl: (process.env.SITE_URL || '').replace(/\/+$/, ''),
+  // Email (verification, password reset, replies to visitors) is sent through Resend (resend.com).
+  // Without a key, nothing is sent: links are printed to the server log in development.
+  resendApiKey: process.env.RESEND_API_KEY || '',
+  mailFrom: process.env.MAIL_FROM || 'DigShelf <onboarding@resend.dev>',
 
   // How often to look for ongoing shows / upcoming titles to refresh. 0 turns it off.
   autoRefreshHours: number('AUTO_REFRESH_HOURS', 6),

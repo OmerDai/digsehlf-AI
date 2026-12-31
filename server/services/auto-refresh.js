@@ -71,9 +71,38 @@ export async function lastAutoRefresh() {
   return row ? JSON.parse(row.value) : null;
 }
 
+let running = false;
+let lastStart = 0;
+function tick() {
+  if (running) return;
+  running = true;
+  lastStart = Date.now();
+  refreshStaleItems({ record: true })
+    .catch((error) => console.error('Auto-refresh failed:', error))
+    .finally(() => (running = false));
+}
+
 export function startAutoRefresh() {
   if (!config.autoRefreshHours) return;
-  const tick = () => refreshStaleItems({ record: true }).catch((error) => console.error('Auto-refresh failed:', error));
   setTimeout(tick, 60_000).unref();
   setInterval(tick, config.autoRefreshHours * 60 * 60 * 1000).unref();
+}
+
+/**
+ * Catch up when the timer was missed: hosts that put idle servers to sleep (free plans)
+ * stop timers too. Called on visits; starts a refresh in the background when the last one
+ * is overdue. Checks the database at most every 10 minutes.
+ */
+let lastCheck = 0;
+export function refreshIfOverdue() {
+  if (!config.autoRefreshHours || running || Date.now() - lastCheck < 10 * 60_000) return;
+  lastCheck = Date.now();
+  const due = config.autoRefreshHours * 60 * 60 * 1000;
+  if (Date.now() - lastStart < due) return;
+  lastAutoRefresh()
+    .then((last) => {
+      if (!last?.at || Date.now() - new Date(last.at).getTime() > due) tick();
+      else lastStart = new Date(last.at).getTime();
+    })
+    .catch(() => {});
 }

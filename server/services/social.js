@@ -36,7 +36,8 @@ export async function getProfile(username, viewerId) {
        (SELECT count(*) FROM reviews WHERE user_id = $1) AS reviews,
        (SELECT count(*) FROM follows WHERE followee_id = $1) AS followers,
        (SELECT count(*) FROM follows WHERE follower_id = $1) AS following,
-       EXISTS (SELECT 1 FROM follows WHERE follower_id = $2::int AND followee_id = $1) AS viewer_follows`,
+       EXISTS (SELECT 1 FROM follows WHERE follower_id = $2::int AND followee_id = $1) AS viewer_follows,
+       EXISTS (SELECT 1 FROM blocks WHERE blocker_id = $2::int AND blocked_id = $1) AS viewer_blocks`,
     [user.id, viewerId],
   );
   // Shows: how many started, and how many of those are finished (all aired episodes watched).
@@ -52,6 +53,7 @@ export async function getProfile(username, viewerId) {
     user: { ...userJson(user), joined: user.created_at.toISOString() },
     isMe,
     viewerFollows: s.viewer_follows,
+    viewerBlocks: s.viewer_blocks,
     stats: {
       moviesWatched: s.movies_watched,
       episodesWatched: s.episodes_watched,
@@ -125,6 +127,8 @@ export async function setFollowing(followerId, username, following) {
   const target = await findUser(username);
   if (target.id === followerId) throw badRequest("You can't follow yourself.");
   if (following) {
+    const blocked = await one('SELECT 1 AS x FROM blocks WHERE (blocker_id = $1 AND blocked_id = $2) OR (blocker_id = $2 AND blocked_id = $1)', [followerId, target.id]);
+    if (blocked) throw new HttpError(409, "You can't follow this member.", 'BLOCKED');
     await run('INSERT INTO follows (follower_id, followee_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [followerId, target.id]);
   } else {
     await run('DELETE FROM follows WHERE follower_id = $1 AND followee_id = $2', [followerId, target.id]);
@@ -140,6 +144,7 @@ export async function listReviews({ itemId = null, userId = null, viewerId = nul
        FROM reviews r JOIN users u ON u.id = r.user_id
        LEFT JOIN user_items ui ON ui.user_id = r.user_id AND ui.item_id = r.item_id
       WHERE ($1::int IS NULL OR r.item_id = $1) AND ($2::int IS NULL OR r.user_id = $2)
+        AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.blocker_id = $3::int AND b.blocked_id = r.user_id)
       ORDER BY (r.user_id = $3::int) DESC, r.updated_at DESC
       LIMIT $4`,
     [itemId, userId, viewerId, limit],
@@ -193,6 +198,7 @@ export async function getFeed(viewerId, { before = null, limit = 20 } = {}) {
        LEFT JOIN reviews r ON r.id = a.review_id
       WHERE (a.user_id = $1 OR a.user_id IN (SELECT followee_id FROM follows WHERE follower_id = $1))
         AND ($2::int IS NULL OR a.id < $2)
+        AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.blocker_id = $1 AND b.blocked_id = a.user_id)
       ORDER BY a.id DESC
       LIMIT $3`,
     [viewerId, before, limit],
@@ -224,6 +230,7 @@ export async function suggestedUsers(viewerId, limit = 6) {
     `SELECT u.id, u.username, u.role, count(a.id)::int AS activity
        FROM users u LEFT JOIN activities a ON a.user_id = u.id AND a.created_at > now() - interval '60 days'
       WHERE u.id <> $1 AND u.id NOT IN (SELECT followee_id FROM follows WHERE follower_id = $1)
+        AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker_id = $1 AND b.blocked_id = u.id) OR (b.blocker_id = u.id AND b.blocked_id = $1))
       GROUP BY u.id ORDER BY activity DESC, u.created_at DESC LIMIT $2`,
     [viewerId, limit],
   );

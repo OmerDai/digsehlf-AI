@@ -1,4 +1,4 @@
-// /admin/users — every member: search, add, change role, remove.
+// /admin/users — every member: search, add, change role, reset link, remove.
 import { api } from '../../api.js';
 import { h, icon, replace } from '../../dom.js';
 import { formatDate, plural } from '../../format.js';
@@ -7,6 +7,37 @@ import { busy, confirmDialog, inlineMessage, openModal, toast } from '../../ui.j
 import { adminHead, field } from './common.js';
 
 const day = (iso) => (iso ? formatDate(new Date(iso).toISOString().slice(0, 10)) : '—');
+
+/** A one-time password-reset link for a locked-out member, to pass on to them. */
+async function resetLinkDialog(u) {
+  try {
+    const { link } = await api(`/admin/users/${u.id}/reset-link`, { method: 'POST' });
+    const box = h('input', { class: 'input', readonly: true, value: link });
+    const copy = h('button', { type: 'button', class: 'btn btn--ghost btn--small' }, icon('check'), 'Copy');
+    copy.addEventListener('click', async () => {
+      box.select();
+      try {
+        await navigator.clipboard.writeText(link);
+        toast('Link copied');
+      } catch {
+        toast('Select the link and copy it', 'info');
+      }
+    });
+    openModal({
+      title: `Password reset link for ${u.username}`,
+      content: h(
+        'div',
+        { class: 'settings-form' },
+        h('p', {}, 'Send this to them yourself (e.g. in reply to their message). It works once, for 24 hours, and logs them out everywhere. You never see their new password.'),
+        h('div', { class: 'copy-row' }, box, copy),
+        h('p', { class: 'muted small' }, 'Only give it to the account’s owner: anyone with the link can take over the account. If they can still read their email, “Forgot your password?” on the login page is simpler.'),
+      ),
+      actions: [{ label: 'Done', className: 'btn--accent', value: true }],
+    });
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
 
 export async function adminUsers() {
   setTitle('Users');
@@ -66,14 +97,15 @@ export async function adminUsers() {
                     'tr',
                     {},
                     h('td', {}, h('a', { href: `/u/${encodeURIComponent(u.username)}`, class: 'table-user' }, h('span', { class: 'avatar avatar--tiny' }, u.username[0].toUpperCase()), u.username), u.isMe ? h('span', { class: 'badge' }, 'You') : null),
-                    h('td', { class: 'muted' }, u.email),
+                    h('td', { class: 'muted' }, u.email, u.emailVerified ? h('span', { class: 'mini-ok', title: 'Email confirmed' }, ' ✓') : h('span', { class: 'mini-warn', title: 'Email not confirmed yet' }, ' · not confirmed')),
                     h('td', {}, roleSelect(u)),
                     h('td', {}, day(u.joined)),
                     h('td', {}, day(u.lastLogin)),
                     h('td', { class: 'muted' }, `${plural(u.tracked, 'title')} · ${plural(u.episodes, 'ep', 'eps')} · ${plural(u.reviews, 'review')}`),
                     h(
                       'td',
-                      {},
+                      { class: 'row-actions' },
+                      u.isMe ? null : h('button', { type: 'button', class: 'btn btn--ghost btn--small', onclick: () => resetLinkDialog(u) }, icon('lock'), 'Reset link'),
                       u.isMe
                         ? null
                         : h(

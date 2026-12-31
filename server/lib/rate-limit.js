@@ -3,6 +3,8 @@
 import { HttpError } from './errors.js';
 
 export function rateLimit({ windowMs, max, message }) {
+  // The API tests sign in and out far more often than any person could.
+  if (process.env.NODE_ENV === 'test') max *= 100;
   const hits = new Map(); // ip -> { count, resetAt }
   return (req, res, next) => {
     const now = Date.now();

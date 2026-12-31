@@ -8,8 +8,8 @@ import { followButton } from '../components/feed.js';
 import { reviewCard, userAvatar } from '../components/reviews.js';
 import { h, icon, replace } from '../dom.js';
 import { TYPE_PLURAL, formatDate, formatTotalTime, plural } from '../format.js';
-import { posterImage } from '../ui.js';
-import { navigate, setTitle } from '../router.js';
+import { busy, confirmDialog, posterImage, toast } from '../ui.js';
+import { navigate, render, setTitle } from '../router.js';
 import { state } from '../state.js';
 import { watchlistView } from './watchlist.js';
 
@@ -195,6 +195,33 @@ function sortDirectionText(key, reversed) {
   return down ? words[0] : words[1];
 }
 
+/** Block or unblock a member (asks first). Reloads the profile so the follow button and reviews update. */
+function blockButton(username, blocked) {
+  const btn = h('button', { type: 'button', class: 'btn btn--ghost btn--small' }, icon('block'), blocked ? 'Unblock' : 'Block');
+  btn.addEventListener('click', async () => {
+    if (
+      !blocked &&
+      !(await confirmDialog({
+        title: `Block ${username}?`,
+        message: 'You won’t see their reviews or activity, and neither of you can follow the other (any follows end now). They aren’t told. You can unblock them any time.',
+        confirmLabel: 'Block',
+        danger: true,
+      }))
+    )
+      return;
+    busy(btn, async () => {
+      try {
+        await api(`/users/${encodeURIComponent(username)}/block`, { method: 'PUT', body: { blocked: !blocked } });
+        toast(blocked ? `Unblocked ${username}` : `Blocked ${username}`);
+        render({ scroll: false });
+      } catch (error) {
+        toast(error.message, 'error');
+      }
+    });
+  });
+  return btn;
+}
+
 export async function profilePage({ params, query }) {
   const username = params.username;
   // Old links to the removed "overview" tab land on Movies.
@@ -232,14 +259,15 @@ export async function profilePage({ params, query }) {
     h(
       'div',
       { class: 'profile-hero-actions' },
-      !isMe && state.user
+      !isMe && state.user && !profile.viewerBlocks
         ? followButton(user.username, profile.viewerFollows, {
             small: false,
             onChange: (r) => replace(followers, h('b', {}, String(r.followers)), r.followers === 1 ? ' follower' : ' followers'),
           })
         : null,
+      !isMe && state.user && user.role !== 'admin' ? blockButton(user.username, profile.viewerBlocks) : null,
       isMe ? h('a', { class: 'btn btn--ghost btn--small', href: '/import' }, icon('download'), 'Import history') : null,
-      isMe ? h('a', { class: 'btn btn--ghost btn--small', href: '/support' }, icon('mail'), 'Contact the team') : null,
+      isMe ? h('a', { class: 'btn btn--ghost btn--small', href: '/settings' }, icon('gear'), 'Settings') : null,
     ),
   );
 
@@ -360,7 +388,7 @@ async function tabBody({ tab, username, isMe }) {
         ? h(
             'div',
             { class: 'review-list review-list--profile' },
-            reviews.map((r) => h('div', { class: 'review-with-poster' }, r.item ? posterCard(r.item) : null, reviewCard(r, { showItem: true }))),
+            reviews.map((r) => h('div', { class: 'review-with-poster' }, r.item ? posterCard(r.item) : null, reviewCard(r, { showItem: true, onRemoved: () => render({ scroll: false }) }))),
           )
         : h('p', { class: 'muted shelf-empty' }, 'No reviews yet.');
     }

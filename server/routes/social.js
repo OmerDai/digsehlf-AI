@@ -7,6 +7,7 @@ import { boolean, idParam, text } from '../lib/validate.js';
 import { getFranchise, listFranchises } from '../services/franchises.js';
 import { search } from '../services/search.js';
 import { getPageShelves } from '../services/shelves.js';
+import * as moderation from '../services/moderation.js';
 import * as social from '../services/social.js';
 
 export const socialRoutes = Router();
@@ -44,6 +45,19 @@ socialRoutes.get('/users/:username/:tab', async (req, res) => {
 
 socialRoutes.put('/users/:username/follow', requireUser, async (req, res) => {
   res.json(await social.setFollowing(req.user.id, username(req.params.username), boolean(req.body.following, 'Following')));
+});
+
+socialRoutes.put('/users/:username/block', requireUser, async (req, res) => {
+  res.json(await moderation.setBlocked(req.user.id, username(req.params.username), boolean(req.body.blocked, 'Blocked')));
+});
+
+socialRoutes.get('/report-reasons', (req, res) => {
+  res.json({ reasons: Object.entries(moderation.REPORT_REASONS).map(([id, label]) => ({ id, label })) });
+});
+
+socialRoutes.post('/reviews/:id/report', requireUser, async (req, res) => {
+  await moderation.reportReview(req.user.id, idParam(req.params.id, 'Review'), { reason: req.body.reason, note: req.body.note });
+  res.status(201).json({ ok: true });
 });
 
 // Used by the review form: 2–4000 characters.
