@@ -48,6 +48,9 @@ TEST_DATABASE_URL=postgres://user:pass@localhost:5432/digshelf_test npm test
 The tests **wipe the test database**, so never point them at real data. They run the real server against
 Postgres, with a fake TMDB/IGDB (`tests/fixtures/fake-sources.js`, fictional titles) so no keys or network are needed.
 
+GitHub runs them on every push (`.github/workflows/test.yml`, the *Actions* tab). Render deploys `main` on its own;
+to make it wait for green tests, set the service's *Auto-Deploy* to **After CI checks pass** in Render.
+
 ---
 
 ## Put it online
@@ -59,7 +62,10 @@ Postgres, with a fake TMDB/IGDB (`tests/fixtures/fake-sources.js`, fictional tit
    and `RESEND_API_KEY`. (Any Node host works; there is also a `Dockerfile`.)
 3. Open the site, sign up with **every** email in `ADMIN_EMAILS` and confirm each one. Until an address on the list
    is claimed, whoever confirms it first becomes an admin; **Admin** shows a warning while any is unclaimed.
-4. Fill the catalog from **Admin → Bulk import** (e.g. the 200 most popular movies), or add single titles from
+   (While email is off — see below — nobody can confirm, so nobody is promoted this way; use `npm run make-admin`.)
+   Then turn on **Settings → Two-step login** for every admin.
+4. Set `OPERATOR_NAME` (your name or company) and `CONTACT_EMAIL`: the privacy policy shows who runs the site.
+5. Fill the catalog from **Admin → Bulk import** (e.g. the 200 most popular movies), or add single titles from
    **Admin → Import a title**.
 
 **Hosting plan.** `render.yaml` uses Render's *Starter* plan (about $7/month). The free plan sleeps after 15 idle
@@ -68,6 +74,32 @@ minutes, so the next visitor waits up to a minute, and automatic updates can't r
 **Automatic updates** run inside the server every 6 hours (`AUTO_REFRESH_HOURS`). If the server was asleep or
 restarted and missed one, the next visit starts it (at most once every 10 minutes). You can also schedule
 `npm run refresh` (a Render Cron Job, or any scheduler).
+
+**Email.** Until you own a domain, leave email "off": with Resend's shared test sender (`…@resend.dev`) mail only
+reaches your own inbox, so DigShelf turns email features off for members automatically. Nobody is asked to confirm
+their address, and *Forgot password* sends you a ready-made message instead; answer it with **Admin → Users → Manage →
+Reset link**. Once your domain is verified in Resend and `MAIL_FROM` uses it, everything turns on by itself
+(`EMAIL_FEATURES=off` keeps it off).
+
+**Visitor addresses.** Sign-in limits count per visitor address. Render puts one proxy in front of the app, so
+`TRUST_PROXY=1` (the default) reads the real address. **Admin** shows the address the server sees for you: if it's
+not your own (compare with "what is my IP"), or every visitor shows the same one, adjust `TRUST_PROXY`.
+
+### Backups, alerts and uptime
+
+- **Backups.** Neon keeps a restore history (point-in-time restore; 1 day on the free plan, 7+ on paid plans).
+  Also take your own copy now and then — and test that it restores:
+  ```bash
+  pg_dump "$DATABASE_URL" --format=custom --file=digshelf-$(date +%F).dump
+  createdb digshelf_restore_test && pg_restore --dbname=digshelf_restore_test --no-owner digshelf-$(date +%F).dump
+  psql digshelf_restore_test -c "SELECT count(*) FROM users; SELECT count(*) FROM items;"
+  ```
+  A backup you've never restored isn't a backup: try it once a month. Keep the files somewhere private (they hold
+  members' emails and password hashes).
+- **Errors.** In Render: *Settings → Notifications* → email on failed deploys and on the service going down.
+  Server errors are written to Render's *Logs* (search for "Unexpected error").
+- **Uptime.** Point a free monitor (e.g. UptimeRobot or Better Stack) at `https://your-site/api/health` every
+  5 minutes; it answers `{"ok":true}` when the server and database are up.
 
 ### Before you earn money from the site
 
@@ -127,7 +159,7 @@ server/
     sources/          tmdb.js, igdb.js, wikidata.js: turn each API's answer into one common shape
 public/
   index.html          the single page shell (top bar, footer); the server fills in each page's title and share tags
-  manifest.webmanifest, icon-*.png, apple-touch-icon.png, og-image.png   home-screen icons and the default share picture
+  manifest.webmanifest, icon-*.png, apple-touch-icon.png, og-image.jpg   home-screen icons and the default share picture
   css/app.css         all styles, organized in numbered sections
   js/app.js           routes + top bar
   js/router.js        tiny client-side router
@@ -196,7 +228,13 @@ updated in place (matched by season + episode number), so nobody's progress is e
 
 - Passwords are hashed with scrypt. Sessions are random tokens in an httpOnly, SameSite cookie;
   only a SHA-256 hash is stored. Sessions expire after 7 idle days, and the site says so when it happens.
-- Changes must be same-origin JSON requests. Login, sign-up, password reset and emails are rate-limited.
+- Changes must be same-origin JSON requests. Login, sign-up, password reset and emails are rate-limited per visitor
+  address; wrong passwords are also limited per account (10 per 15 minutes), and a login for an unknown account
+  takes as long as a real one. Very common passwords (and ones that are just the username) are refused.
+- Two-step login (authenticator app codes, RFC 6238, plus ten single-use backup codes). Demoting, suspending,
+  deleting or making a reset link for **another admin** asks for the acting admin's password (and code).
+- Admin actions on members and titles are written to **Admin → Admin log**.
+- HTTPS is enforced in production (HSTS).
 - Email links (confirm, reset, change of email) are single-use random tokens; only their hash is stored. Reset links
   last an hour, end every other session, and confirm the address. The reset form never says whether an email exists.
 - Changing the password, email or deleting the account asks for the current password.

@@ -1,10 +1,11 @@
 // Admin-only catalog management (mounted at /api/admin).
 import { Router } from 'express';
+import { config } from '../config.js';
 import { requireAdmin } from '../auth.js';
-import { many, one, run } from '../db.js';
+import { many, one, run, transaction } from '../db.js';
 import { CREW_ROLES, ITEM_TYPES } from '../lib/constants.js';
 import { badRequest, conflict, notFound } from '../lib/errors.js';
-import { date, idParam, integer, oneOf, text, url } from '../lib/validate.js';
+import { boolean, date, idParam, integer, oneOf, text, url } from '../lib/validate.js';
 import { getItemDetail, listCards } from '../services/catalog.js';
 import { lastAutoRefresh, refreshStaleItems } from '../services/auto-refresh.js';
 import { MAX_COUNT, availableLists, cancelJob, getJob, startJob } from '../services/bulk-import.js';
@@ -20,6 +21,9 @@ import * as shelves from '../services/shelves.js';
 import * as support from '../services/support.js';
 import * as accounts from '../services/accounts.js';
 import * as moderation from '../services/moderation.js';
+import { mailStatus } from '../services/mailer.js';
+import { listAdminLog, logAdmin } from '../services/admin-log.js';
+import * as twoStep from '../services/two-step.js';
 
 export const adminRoutes = Router();
 adminRoutes.use(requireAdmin);
@@ -39,6 +43,10 @@ adminRoutes.get('/overview', async (req, res) => {
     lastAutoRefresh: await lastAutoRefresh(),
     lengthFlags: await checks.lengthCheckCount(),
     unclaimedAdminEmails: await accounts.unclaimedAdminEmails(),
+    mail: mailStatus(),
+    yourIp: req.ip,
+    operatorSet: Boolean(config.operatorName && config.contactEmail),
+    minFranchiseTitles: config.minFranchiseTitles,
   });
 });
 
@@ -105,7 +113,10 @@ adminRoutes.get('/items', async (req, res) => {
     params: [type, q.replace(/[\\%_]/g, (c) => `\\${c}`)],
     sort: q ? 'title' : 'added',
     limit: 60,
+    includeHidden: true,
   });
+  const hidden = new Set((await many('SELECT id FROM items WHERE id = ANY($1::int[]) AND hidden_at IS NOT NULL', [items.map((i) => i.id)])).map((r) => r.id));
+  for (const item of items) item.hidden = hidden.has(item.id);
   res.json({ items });
 });
 
@@ -138,7 +149,33 @@ adminRoutes.patch('/items/:id', async (req, res) => {
   }
   const updated = await run(`UPDATE items SET ${sets.join(', ')}, updated_at = now() WHERE id = $1`, [itemId, ...keys.map((k) => fields[k])]);
   if (!updated) throw notFound('Item not found.');
+  const detail = await getItemDetail(itemId);
+  await logAdmin(req.user, 'item_edit', { targetType: 'item', targetId: itemId, targetLabel: detail.item.title, details: { fields: keys } });
+  res.json(detail);
+});
+
+/** Hide a title from everyone but admins (members keep their history), or show it again. */
+adminRoutes.put('/items/:id/hidden', async (req, res) => {
+  const itemId = idParam(req.params.id);
+  const hidden = boolean(req.body.hidden, 'Hidden');
+  const item = await one('UPDATE items SET hidden_at = $2 WHERE id = $1 RETURNING title', [itemId, hidden ? new Date() : null]);
+  if (!item) throw notFound('Item not found.');
+  await logAdmin(req.user, hidden ? 'item_hide' : 'item_unhide', { targetType: 'item', targetId: itemId, targetLabel: item.title });
   res.json(await getItemDetail(itemId));
+});
+
+/** Delete a title for good, with everyone's ratings, reviews and episodes of it. */
+adminRoutes.delete('/items/:id', async (req, res) => {
+  const itemId = idParam(req.params.id);
+  if (req.body?.confirm !== true) throw badRequest('Deleting a title removes everyone’s ratings and reviews of it. Send confirm: true to go ahead.');
+  const item = await one('SELECT title, type, (SELECT count(*)::int FROM user_items WHERE item_id = $1) AS members FROM items WHERE id = $1', [itemId]);
+  if (!item) throw notFound('That title was already deleted.');
+  await transaction(async (db) => {
+    await db.run('DELETE FROM activities WHERE item_id = $1', [itemId]);
+    await db.run('DELETE FROM items WHERE id = $1', [itemId]);
+  });
+  await logAdmin(req.user, 'item_delete', { targetType: 'item', targetId: itemId, targetLabel: item.title, details: { type: item.type, members: item.members } });
+  res.json({ ok: true });
 });
 
 adminRoutes.post('/items/:id/refresh', async (req, res) => {
@@ -417,13 +454,17 @@ adminRoutes.get('/reports', async (req, res) => {
 });
 
 adminRoutes.post('/reports/:reviewId/dismiss', async (req, res) => {
-  await moderation.dismissReports(idParam(req.params.reviewId, 'Review'));
+  const reviewId = idParam(req.params.reviewId, 'Review');
+  await moderation.dismissReports(reviewId);
+  await logAdmin(req.user, 'reports_dismiss', { targetType: 'review', targetId: reviewId });
   res.json({ reports: await moderation.openReports() });
 });
 
 /** Remove any member's review (from the reports page or straight from a title page). */
 adminRoutes.delete('/reviews/:id', async (req, res) => {
-  const { itemId } = await moderation.removeReview(req.user, idParam(req.params.id, 'Review'), { reason: req.body.reason });
+  const reviewId = idParam(req.params.id, 'Review');
+  const { itemId, author, title } = await moderation.removeReview(req.user, reviewId, { reason: req.body.reason });
+  await logAdmin(req.user, 'review_remove', { targetType: 'review', targetId: reviewId, targetLabel: `${author} on ${title}`, details: { reason: req.body.reason ?? null } });
   res.json({ ok: true, itemId });
 });
 
@@ -431,7 +472,7 @@ adminRoutes.delete('/reviews/:id', async (req, res) => {
 adminRoutes.get('/users', async (req, res) => {
   const q = (text(req.query.q, 'Search', { max: 200 }) ?? '').replace(/[\\%_]/g, (c) => `\\${c}`);
   const users = await many(
-    `SELECT u.id, u.username, u.email, u.role, u.created_at, u.email_verified_at,
+    `SELECT u.id, u.username, u.email, u.role, u.created_at, u.email_verified_at, u.suspended_at, u.suspended_reason, u.totp_enabled_at,
             (SELECT max(created_at) FROM sessions s WHERE s.user_id = u.id) AS last_login,
             (SELECT count(*)::int FROM user_items ui WHERE ui.user_id = u.id AND (ui.status <> 'not_started' OR ui.liked OR ui.rating IS NOT NULL)) AS tracked,
             (SELECT count(*)::int FROM user_episodes ue WHERE ue.user_id = u.id) AS episodes,
@@ -449,6 +490,8 @@ adminRoutes.get('/users', async (req, res) => {
       username: u.username,
       email: u.email,
       emailVerified: Boolean(u.email_verified_at),
+      suspended: u.suspended_at ? { at: u.suspended_at, reason: u.suspended_reason } : null,
+      twoStep: Boolean(u.totp_enabled_at),
       role: u.role,
       joined: u.created_at,
       lastLogin: u.last_login,
@@ -467,7 +510,7 @@ adminRoutes.post('/users', async (req, res) => {
   const password = req.body.password;
   if (!/^[A-Za-z0-9_]{3,24}$/.test(username)) throw badRequest('Usernames are 3–24 characters: letters, numbers and underscores.');
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw badRequest('Please enter a valid email address.');
-  if (typeof password !== 'string' || password.length < 8 || password.length > 200) throw badRequest('Passwords need 8–200 characters.');
+  accounts.checkNewPassword(password, { username, email });
   const taken = await one('SELECT lower(username) = lower($1) AS name_taken FROM users WHERE lower(username) = lower($1) OR lower(email) = lower($2) LIMIT 1', [username, email]);
   if (taken) throw conflict(taken.name_taken ? 'That username is taken.' : 'An account with that email already exists.');
   const user = await one('INSERT INTO users (username, email, password_hash, role) VALUES ($1, $2, $3, $4) RETURNING id, username, email', [
@@ -477,6 +520,7 @@ adminRoutes.post('/users', async (req, res) => {
     role,
   ]);
   await accounts.sendVerification(user, req); // so they can reset the password themselves later
+  await logAdmin(req.user, 'user_add', { targetType: 'user', targetId: user.id, targetLabel: user.username, details: { role } });
   res.status(201).json({ userId: user.id });
 });
 
@@ -486,24 +530,63 @@ adminRoutes.post('/users', async (req, res) => {
  */
 adminRoutes.post('/users/:id/reset-link', async (req, res) => {
   const id = idParam(req.params.id, 'User');
+  const target = await findUserOr404(id);
+  if (target.role === 'admin' && id !== req.user.id) await twoStep.confirmAdminAction(req.user.id, req.body);
   const link = await accounts.adminResetLink(id, req);
+  await logAdmin(req.user, 'reset_link', { targetType: 'user', targetId: id, targetLabel: target.username });
   res.json({ link });
 });
+
+async function findUserOr404(id) {
+  const user = await one('SELECT id, username, role, suspended_at FROM users WHERE id = $1', [id]);
+  if (!user) throw notFound('User not found.');
+  return user;
+}
 
 adminRoutes.patch('/users/:id', async (req, res) => {
   const id = idParam(req.params.id, 'User');
   const role = oneOf(req.body.role, 'Role', ['user', 'admin']);
   if (id === req.user.id && role !== 'admin') throw badRequest("You can't remove your own admin role.");
-  if (!(await run('UPDATE users SET role = $2 WHERE id = $1', [id, role]))) throw notFound('User not found.');
+  const target = await findUserOr404(id);
+  if (target.role === role) return res.json({ ok: true });
+  // Demoting another admin needs the acting admin's password (and code): a stolen session alone can't do it.
+  if (target.role === 'admin') await twoStep.confirmAdminAction(req.user.id, req.body);
+  await run('UPDATE users SET role = $2 WHERE id = $1', [id, role]);
+  await logAdmin(req.user, 'user_role', { targetType: 'user', targetId: id, targetLabel: target.username, details: { from: target.role, to: role } });
   // Their open sessions keep working; the new role applies on their next request.
+  res.json({ ok: true });
+});
+
+/** Suspend a member (they can't log in; their reviews are hidden) or lift it. */
+adminRoutes.put('/users/:id/suspension', async (req, res) => {
+  const id = idParam(req.params.id, 'User');
+  const suspend = boolean(req.body.suspended, 'Suspended');
+  if (id === req.user.id) throw badRequest("You can't suspend yourself.");
+  const target = await findUserOr404(id);
+  if (target.role === 'admin' && suspend) await twoStep.confirmAdminAction(req.user.id, req.body);
+  const reason = suspend ? text(req.body.reason, 'Reason', { max: 500 }) : null;
+  await transaction(async (db) => {
+    await db.run('UPDATE users SET suspended_at = $2, suspended_reason = $3 WHERE id = $1', [id, suspend ? new Date() : null, reason]);
+    if (suspend) await db.run('DELETE FROM sessions WHERE user_id = $1', [id]);
+  });
+  await logAdmin(req.user, suspend ? 'user_suspend' : 'user_unsuspend', { targetType: 'user', targetId: id, targetLabel: target.username, details: reason ? { reason } : {} });
   res.json({ ok: true });
 });
 
 adminRoutes.delete('/users/:id', async (req, res) => {
   const id = idParam(req.params.id, 'User');
   if (id === req.user.id) throw badRequest("You can't delete your own account here.");
-  if (!(await run('DELETE FROM users WHERE id = $1', [id]))) throw notFound('That user was already removed.');
+  const target = await one('SELECT id, username, role FROM users WHERE id = $1', [id]);
+  if (!target) throw notFound('That user was already removed.');
+  if (target.role === 'admin') await twoStep.confirmAdminAction(req.user.id, req.body);
+  await run('DELETE FROM users WHERE id = $1', [id]);
+  await logAdmin(req.user, 'user_delete', { targetType: 'user', targetId: id, targetLabel: target.username });
   res.json({ ok: true });
+});
+
+// ── Admin log ─────────────────────────────────────────────────────────────
+adminRoutes.get('/log', async (req, res) => {
+  res.json(await listAdminLog({ limit: req.query.limit, offset: req.query.offset }));
 });
 
 // ── Support inbox ───────────────────────────────────────────────────────

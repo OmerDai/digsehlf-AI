@@ -36,7 +36,7 @@ export async function adminFranchises() {
   return h(
     'div',
     { class: 'admin-page' },
-    adminHead('Franchises', 'A franchise page shows its own titles in watch order, then the titles of the franchises inside it.'),
+    adminHead('Franchises', 'A franchise page shows its own titles in watch order, then the titles of the franchises inside it. Members see a franchise once it has enough titles (3 by default); until then only admins do (marked “Not public yet”).'),
     h(
       'form',
       {
@@ -73,7 +73,7 @@ export async function adminFranchises() {
                 { class: 'user-row glass' },
                 h('span', { class: 'search-icon' }, icon('layers')),
                 h('a', { class: 'user-row-name', href: `/admin/franchises/${f.id}` }, path(f)),
-                h('span', { class: 'muted' }, plural(f.itemCount, 'title')),
+                h('span', { class: 'muted' }, plural(f.itemCount, 'title')), f.isPublic === false ? h('span', { class: 'tag-hidden' }, 'Not public yet') : null,
                 h('a', { class: 'btn btn--ghost btn--small', href: `/franchise/${f.id}` }, 'View'),
               ),
             ),

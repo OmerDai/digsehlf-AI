@@ -222,14 +222,44 @@ function blockButton(username, blocked) {
   return btn;
 }
 
+/** Someone else's private profile: just the name, and follow / block. */
+function privateProfile(profile) {
+  const { user } = profile;
+  return h(
+    'div',
+    { class: 'profile-page' },
+    h(
+      'section',
+      { class: 'profile-hero glass' },
+      h('div', { class: 'avatar avatar--big', 'aria-hidden': 'true' }, user.username[0].toUpperCase()),
+      h(
+        'div',
+        { class: 'profile-hero-text' },
+        h('p', { class: 'eyebrow' }, user.role === 'admin' ? 'Admin' : 'Member'),
+        h('h1', {}, user.username),
+        h('p', { class: 'profile-meta muted' }, `Joined ${formatDate(user.joined.slice(0, 10), { month: 'long' })}`),
+      ),
+      h(
+        'div',
+        { class: 'profile-hero-actions' },
+        state.user && !profile.viewerBlocks ? followButton(user.username, profile.viewerFollows, { small: false }) : null,
+        state.user && user.role !== 'admin' ? blockButton(user.username, profile.viewerBlocks) : null,
+      ),
+    ),
+    h('div', { class: 'glass profile-private' }, icon('lock'), h('h2', {}, 'This profile is private'), h('p', {}, `${user.username} keeps what they watch, play and rate to themselves.`)),
+  );
+}
+
 export async function profilePage({ params, query }) {
   const username = params.username;
   // Old links to the removed "overview" tab land on Movies.
   const tab = TABS.some(([id]) => id === params.tab) ? params.tab : 'movies';
   const profile = await api(`/users/${encodeURIComponent(username)}`);
-  const { user, stats, isMe } = profile;
+  const { user, isMe } = profile;
   const base = `/u/${encodeURIComponent(user.username)}`;
   setTitle(isMe ? 'Your profile' : user.username);
+  if (profile.private) return privateProfile(profile);
+  const { stats } = profile;
 
   const followers = h(
     'a',
@@ -244,7 +274,7 @@ export async function profilePage({ params, query }) {
     h(
       'div',
       { class: 'profile-hero-text' },
-      h('p', { class: 'eyebrow' }, user.role === 'admin' ? 'Admin' : 'Member', isMe ? ' · You' : ''),
+      h('p', { class: 'eyebrow' }, user.role === 'admin' ? 'Admin' : 'Member', isMe ? ' · You' : '', isMe && profile.profilePrivate ? ' · Private: only you see this' : '', profile.suspended ? ' · Suspended' : ''),
       h('h1', {}, user.username),
       h(
         'p',

@@ -3,7 +3,7 @@
 import { api } from '../../api.js';
 import { h, icon, replace } from '../../dom.js';
 import { TYPE_LABEL, formatDate, isFuture } from '../../format.js';
-import { setTitle } from '../../router.js';
+import { navigate, setTitle } from '../../router.js';
 import { busy, confirmDialog, inlineMessage, personPhoto, toast } from '../../ui.js';
 import { adminHead, field, imagePreview } from './common.js';
 
@@ -364,13 +364,60 @@ export async function adminEditor({ params, query }) {
 
   apply(detail);
 
+  // Hide (reversible, keeps members' history) or delete for good.
+  const visibilityEl = h('section', { class: 'glass editor-section' });
+  function drawVisibility() {
+    const hidden = item().hidden;
+    const toggle = h('button', { type: 'button', class: 'btn btn--ghost' }, icon(hidden ? 'eye' : 'eye-off'), hidden ? 'Show it again' : 'Hide this title');
+    toggle.addEventListener('click', () =>
+      busy(toggle, async () => {
+        try {
+          detail = { ...detail, ...(await api(`/admin/items/${item().id}/hidden`, { method: 'PUT', body: { hidden: !hidden } })) };
+          drawVisibility();
+          toast(hidden ? 'Visible to everyone again' : 'Hidden: only admins can see it now');
+        } catch (error) {
+          toast(error.message, 'error');
+        }
+      }),
+    );
+    const del = h('button', { type: 'button', class: 'btn btn--danger' }, icon('trash'), 'Delete for good…');
+    del.addEventListener('click', async () => {
+      const ok = await confirmDialog({
+        title: `Delete “${item().title}” for good?`,
+        message: 'It disappears with everyone’s ratings, reviews, likes and episode progress for it. This can’t be undone. Hiding keeps all of that and can be reversed.',
+        confirmLabel: 'Delete for good',
+        danger: true,
+      });
+      if (!ok) return;
+      busy(del, async () => {
+        try {
+          await api(`/admin/items/${item().id}`, { method: 'DELETE', body: { confirm: true } });
+          toast(`“${item().title}” was deleted`);
+          navigate('/admin/items', { replace: true });
+        } catch (error) {
+          toast(error.message, 'error');
+        }
+      });
+    });
+    replace(
+      visibilityEl,
+      h('h2', {}, 'Hide or delete'),
+      hidden ? h('div', { class: 'item-admin-flag' }, icon('eye-off'), 'This title is hidden: it doesn’t appear anywhere on the site, and its page is “not found” for everyone but admins.') : null,
+      h('p', { class: 'muted' }, 'Hiding takes it off the site (lists, search, profiles, the sitemap) but keeps members’ history, so you can bring it back. Deleting removes it and everyone’s history of it.'),
+      h('div', { class: 'form-actions form-actions--start' }, toggle, del),
+    );
+  }
+  drawVisibility();
+
   return h(
     'div',
     { class: 'admin-page editor' },
     adminHead(item().title, `${TYPE_LABEL[item().type]}${item().releaseDate ? ` · ${formatDate(item().releaseDate)}` : ''}`, query?.get('from') === 'checks' ? { href: '/admin/checks', label: 'Length check' } : { href: '/admin/items', label: 'Edit items' }),
+    item().hidden ? h('div', { class: 'item-admin-flag' }, icon('eye-off'), 'Hidden from the site.') : null,
     detailsEl,
     tagsEl,
     h('div', { class: 'editor-columns' }, castEl, crewEl),
     episodesEl,
+    visibilityEl,
   );
 }

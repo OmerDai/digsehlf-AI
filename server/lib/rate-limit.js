@@ -2,13 +2,19 @@
 // Good enough for a single server instance.
 import { HttpError } from './errors.js';
 
-export function rateLimit({ windowMs, max, message }) {
-  // The API tests sign in and out far more often than any person could.
-  if (process.env.NODE_ENV === 'test') max *= 100;
+/**
+ * key(req) picks what is counted: the visitor's IP by default, or e.g. the logged-in
+ * member, so switching networks doesn't reset the count.
+ */
+export function rateLimit({ windowMs, max, message, key }) {
+  // The API tests sign in and out from one address far more often than any person could.
+  if (process.env.NODE_ENV === 'test' && !key) max *= 100;
+  const keyOf = key ?? ((req) => req.ip);
   const hits = new Map(); // ip -> { count, resetAt }
   return (req, res, next) => {
     const now = Date.now();
-    const key = req.ip;
+    const key = keyOf(req);
+    if (key === null || key === undefined) return next();
     let entry = hits.get(key);
     if (!entry || entry.resetAt <= now) {
       entry = { count: 0, resetAt: now + windowMs };

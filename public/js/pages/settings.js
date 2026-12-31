@@ -40,7 +40,10 @@ export async function settingsPage() {
 function sections(info, redraw) {
   const refreshUser = async () => setUser((await api('/auth/me')).user);
 
-  const emailStatus = info.emailVerified
+  // While email is off there's nothing to confirm, so members see no status at all.
+  const emailStatus = !info.mailEnabled
+    ? null
+    : info.emailVerified
     ? h('span', { class: 'status-pill status-pill--ok' }, icon('check'), 'Confirmed')
     : h(
         'span',
@@ -83,7 +86,29 @@ function sections(info, redraw) {
 
     formCard({
       title: 'Email',
-      intro: [h('span', {}, h('b', {}, info.email), ' '), emailStatus, info.pendingEmail ? h('span', { class: 'muted' }, ` · Waiting for ${info.pendingEmail} to confirm`) : null],
+      intro: [
+        h('span', {}, h('b', {}, info.email), ' '),
+        emailStatus,
+        info.pendingEmail
+          ? h(
+              'span',
+              { class: 'muted' },
+              ` · Waiting for ${info.pendingEmail} to confirm `,
+              h(
+                'button',
+                {
+                  type: 'button',
+                  class: 'link-btn',
+                  onclick: async () => {
+                    redraw(await api('/me/account/email', { method: 'DELETE' }));
+                    toast('Email change cancelled');
+                  },
+                },
+                'Cancel',
+              ),
+            )
+          : null,
+      ],
       fields: [
         field('New email', input({ name: 'email', type: 'email', autocomplete: 'email', required: true })),
         field('Your password', input({ name: 'password', type: 'password', autocomplete: 'current-password', required: true }), 'To make sure it’s you'),
@@ -93,7 +118,11 @@ function sections(info, redraw) {
         const next = await api('/me/account/email', { method: 'PUT', body: { email, password } });
         form.reset();
         redraw(next);
-        toast(`Check ${email}: the change happens once you click the link we sent.`);
+        if (info.mailEnabled) toast(`Check ${email}: the change happens once you click the link we sent.`);
+        else {
+          await refreshUser();
+          toast('Email changed');
+        }
       },
     }),
 
@@ -119,11 +148,16 @@ function sections(info, redraw) {
       h(
         'ul',
         { class: 'privacy-list' },
-        h('li', {}, icon('users'), h('span', {}, h('b', {}, 'Public: '), 'your username, profile, what you’ve watched and played, ratings, likes, favorites, reviews, and who you follow.')),
-        h('li', {}, icon('lock'), h('span', {}, h('b', {}, 'Only you: '), 'your email, your watchlist, your imports and your messages with the team.')),
+        info.profilePrivate
+          ? h('li', {}, icon('lock'), h('span', {}, h('b', {}, 'Only you: '), 'your profile — what you’ve watched and played, ratings, likes, favorites and who you follow. Others see only your username. Reviews you write still show on the title’s page.'))
+          : h('li', {}, icon('users'), h('span', {}, h('b', {}, 'Public: '), 'your username, profile, what you’ve watched and played, ratings, likes, favorites, reviews, and who you follow.')),
+        h('li', {}, icon('lock'), h('span', {}, h('b', {}, 'Always only you: '), 'your email, your watchlist, your imports and your messages with the team.')),
       ),
+      privacySwitch(info, redraw),
       h('p', { class: 'muted small' }, 'More in the ', h('a', { href: '/privacy' }, 'privacy policy'), '.'),
     ),
+
+    twoStepCard(info, redraw),
 
     h(
       'section',
@@ -178,6 +212,95 @@ function sections(info, redraw) {
   ];
 }
 
+function privacySwitch(info, redraw) {
+  const box = h('input', { type: 'checkbox', checked: info.profilePrivate });
+  box.addEventListener('change', async () => {
+    box.disabled = true;
+    try {
+      redraw(await api('/me/account/privacy', { method: 'PUT', body: { profilePrivate: box.checked } }));
+      toast(box.checked ? 'Your profile is now private' : 'Your profile is public again');
+    } catch (error) {
+      box.checked = !box.checked;
+      box.disabled = false;
+      toast(error.message, 'error');
+    }
+  });
+  return h('label', { class: 'check-row switch-row' }, box, h('span', {}, h('b', {}, 'Private profile'), ' — only you see what you watch, play and rate.'));
+}
+
+/** Two-step login: an authenticator app code after the password. */
+function twoStepCard(info, redraw) {
+  const card = h('section', { class: 'glass settings-card' });
+  const title = h('h2', {}, 'Two-step login ', info.twoStep.enabled ? h('span', { class: 'status-pill status-pill--ok' }, icon('check'), 'On') : null);
+  if (info.twoStep.enabled) {
+    replace(
+      card,
+      title,
+      h('p', { class: 'muted' }, `After your password, we ask for the 6-digit code from your authenticator app. Backup codes left: ${info.twoStep.backupCodesLeft}.`),
+      formCard({
+        title: 'Turn it off',
+        fields: [
+          field('Your password', input({ name: 'password', type: 'password', autocomplete: 'current-password', required: true })),
+          field('A code from your app (or a backup code)', input({ name: 'code', inputmode: 'numeric', autocomplete: 'one-time-code', required: true })),
+        ],
+        button: 'Turn off two-step login',
+        danger: true,
+        submit: async ({ password, code }) => {
+          redraw(await api('/me/account/two-step', { method: 'DELETE', body: { password, code } }));
+          toast('Two-step login is off');
+        },
+      }),
+    );
+    return card;
+  }
+  const start = h('button', { type: 'button', class: 'btn btn--ghost' }, icon('lock'), 'Set up two-step login');
+  start.addEventListener('click', () =>
+    busy(start, async () => {
+      const setup = await api('/me/account/two-step/setup', { method: 'POST' });
+      start.replaceWith(
+        h(
+          'div',
+          { class: 'two-step-setup' },
+          h('ol', { class: 'steps' }, h('li', {}, 'Open an authenticator app (Google Authenticator, Microsoft Authenticator, 1Password…) and scan this code:'), h('li', {}, 'Type the 6-digit code it shows, with your password.')),
+          h('img', { class: 'qr', src: setup.qr, alt: 'QR code for your authenticator app', width: '180', height: '180' }),
+          h('p', { class: 'muted small' }, 'Can’t scan? Enter this key by hand: ', h('code', {}, setup.secret)),
+          formCard({
+            title: 'Confirm',
+            fields: [
+              field('Code from the app', input({ name: 'code', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: '6', required: true })),
+              field('Your password', input({ name: 'password', type: 'password', autocomplete: 'current-password', required: true })),
+            ],
+            button: 'Turn on two-step login',
+            submit: async ({ code, password }) => {
+              const result = await api('/me/account/two-step', { method: 'POST', body: { code, password } });
+              backupCodesDialog(result.backupCodes);
+              redraw(result);
+            },
+          }),
+        ),
+      );
+    }),
+  );
+  replace(card, title, h('p', { class: 'muted' }, 'Protect your account even if someone learns your password: after it, you also type a code from an app on your phone. Recommended for admins.'), start);
+  return card;
+}
+
+function backupCodesDialog(codes) {
+  openModal({
+    title: 'Save your backup codes',
+    content: h(
+      'div',
+      {},
+      h('p', {}, 'If you lose your phone, each of these codes logs you in once. Keep them somewhere safe (a password manager, or printed). They won’t be shown again.'),
+      h('ul', { class: 'backup-codes' }, codes.map((c) => h('li', {}, h('code', {}, c)))),
+    ),
+    actions: [
+      { label: 'Copy', className: 'btn--ghost', onClick: async () => { await navigator.clipboard?.writeText(codes.join('\n')); toast('Copied'); } },
+      { label: 'I saved them', className: 'btn--accent', value: true },
+    ],
+  });
+}
+
 function deleteDialog(info) {
   const password = input({ type: 'password', autocomplete: 'current-password', placeholder: 'Your password' });
   const confirmName = input({ placeholder: info.username, autocomplete: 'off' });
@@ -218,7 +341,7 @@ function deleteDialog(info) {
 export function verifyBanner() {
   const slot = document.getElementById('verify-banner');
   if (!slot) return;
-  const show = state.user && !state.user.emailVerified && !sessionStorage.getItem('hide-verify-banner');
+  const show = state.emailEnabled && state.user && !state.user.emailVerified && !sessionStorage.getItem('hide-verify-banner');
   slot.hidden = !show;
   if (!show) return slot.replaceChildren();
   const resend = h('button', { type: 'button', class: 'link-btn' }, 'Send the link again');

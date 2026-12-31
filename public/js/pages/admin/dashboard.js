@@ -5,6 +5,29 @@ import { setTitle } from '../../router.js';
 import { busy, toast } from '../../ui.js';
 import { adminHead } from './common.js';
 
+/** Can the site send account emails (confirmations, password resets)? */
+function mailLine(mail) {
+  if (!mail) return null;
+  const line = (ok, text) => h('li', { class: ok ? 'ok' : 'missing' }, h('span', { class: 'status-dot', 'aria-hidden': 'true' }), text);
+  // While email can't reach members, its features are off for them (no confirmation asked,
+  // "forgot password" sends a message to you). Make reset links for them in Users.
+  const offNote = mail.enabled
+    ? null
+    : line(false, h('span', {}, h('b', {}, 'Email features are off for members: '), 'nobody is asked to confirm their email, and “Forgot password” sends you a message instead. Answer with a reset link from Users → Manage.'));
+  if (!mail.configured) return [line(false, [h('b', {}, 'Not set up. '), 'Add RESEND_API_KEY on the server to send email.']), offNote];
+  if (mail.testSender) {
+    return [offNote, line(false, [
+      h('b', {}, 'Test sender only. '),
+      `Sending from ${mail.from}, which delivers only to your own Resend account's address — other members get nothing. Verify your domain in Resend and set MAIL_FROM (e.g. DigShelf <hello@yourdomain.com>).`,
+    ])];
+  }
+  return [
+    offNote,
+    line(true, [h('b', {}, 'Working: '), `sending from ${mail.from}.`]),
+    mail.siteUrl ? null : line(false, [h('b', {}, 'SITE_URL is not set: '), 'links in emails need it. Set it to the site address on the server.']),
+  ];
+}
+
 export async function adminDashboard() {
   setTitle('Admin');
   const [overview, badges] = await Promise.all([api('/admin/overview'), api('/me/badges')]);
@@ -41,7 +64,15 @@ export async function adminDashboard() {
     'div',
     { class: 'admin-page' },
     adminHead('Admin', 'Manage the DigShelf catalog.', null),
-    overview.unclaimedAdminEmails?.length
+    overview.operatorSet === false
+      ? h(
+          'div',
+          { class: 'admin-warning glass' },
+          icon('lock'),
+          h('p', {}, h('b', {}, 'Add your details to the privacy policy. '), 'Privacy laws ask the policy to say who runs the site and how to reach them. Set OPERATOR_NAME (your name or company) and CONTACT_EMAIL on the server; ', h('a', { href: '/privacy' }, 'the privacy policy'), ' shows them.'),
+        )
+      : null,
+    overview.unclaimedAdminEmails?.length && overview.mail?.enabled
       ? h(
           'div',
           { class: 'admin-warning glass' },
@@ -77,19 +108,24 @@ export async function adminDashboard() {
       section('/admin/shelves', 'grid', 'Pages & shelves', 'Choose which rows appear on Home, Movies, TV Shows and Games — and their order. How long “New” and “Soon” badges last. Tags.'),
       section('/admin/checks', 'clock', overview.lengthFlags ? `Length check · ${overview.lengthFlags} to look at` : 'Length check', 'Titles much longer than usual for their type — often a wrong import, like a game listed at 900 hours.'),
       section('/admin/franchises', 'layers', 'Franchises', 'Group titles into franchises (like the MCU inside Marvel) in watch order.'),
-      section('/admin/users', 'users', 'Users', 'See every member, add or remove accounts, choose who is an admin, and make a password-reset link for someone locked out.'),
+      section('/admin/users', 'users', 'Users', 'See every member, add, suspend or remove accounts, choose who is an admin, and make a password-reset link for someone locked out.'),
       section('/admin/support', 'mail', badges.adminInbox - (badges.reports ?? 0) ? `Messages · ${badges.adminInbox - (badges.reports ?? 0)} new` : 'Messages', 'Problems and questions from members and visitors. Reply as the DigShelf team.'),
       section('/admin/reports', 'flag', badges.reports ? `Reported reviews · ${badges.reports}` : 'Reported reviews', 'Reviews members flagged. Remove them (the author is told why) or dismiss the report.'),
       section('/admin/history', 'history', 'Import history', 'Who imported, bulk-imported or refreshed what, and when.'),
+      section('/admin/log', 'list', 'Admin log', 'Every admin action on members and titles: roles, suspensions, deletions, removed reviews, hidden titles.'),
     ),
     h(
       'section',
       { class: 'glass admin-status' },
       h('h2', {}, 'Data sources'),
       h('ul', { class: 'source-list' }, sourceLine('TMDB', sources.tmdb, 'movies & TV'), sourceLine('IGDB', sources.igdb, 'video games'), sourceLine('Claude (Anthropic)', sources.ai, 'AI helper for franchises — optional')),
+      h('h2', {}, 'Email'),
+      h('ul', { class: 'source-list' }, mailLine(overview.mail)),
       h('div', { class: 'section-head' }, h('h2', {}, 'Automatic updates'), runNow),
       h('p', {}, 'Ongoing shows and upcoming titles are refreshed automatically, so new episodes and release dates appear on their own.'),
       lastRun,
+      h('h2', {}, 'Your connection'),
+      h('p', { class: 'muted' }, `The server sees your address as ${overview.yourIp}. Sign-in limits are counted per address, so this should be your own internet address (search "what is my IP" to compare). If every visitor shows the same address, the server is reading the wrong proxy header: set TRUST_PROXY on the server.`),
     ),
   );
 }

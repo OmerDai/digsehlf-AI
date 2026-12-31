@@ -11,6 +11,9 @@ process.env.ADMIN_EMAILS = 'admin@example.com';
 process.env.AUTO_REFRESH_HOURS = '0';
 process.env.ANTHROPIC_API_KEY = 'test-anthropic-key';
 process.env.NODE_ENV = 'test';
+process.env.RESEND_API_KEY = 'test-resend-key';
+process.env.MAIL_FROM = 'DigShelf <hello@digshelf.test>'; // our own domain, so email features are on
+process.env.MIN_FRANCHISE_TITLES = '1'; // the fictional test franchises are small (a test below checks the real minimum)
 
 const { installFakeSources, airMoreEpisodes, aiRequests } = await import('./fixtures/fake-sources.js');
 installFakeSources();
@@ -38,7 +41,7 @@ function client() {
       headers: { ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...(cookie ? { Cookie: cookie } : {}) },
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
-    const setCookie = res.headers.get('set-cookie');
+    const setCookie = res.headers.getSetCookie().at(-1); // the last one wins, like in a browser
     if (setCookie) cookie = setCookie.split(';')[0];
     const data = await res.json().catch(() => null);
     return { status: res.status, data, setCookie: (v) => (cookie = v), cookie: () => cookie };
@@ -96,6 +99,14 @@ describe('accounts', () => {
     assert.equal(r.status, 400);
     r = await bob('POST', '/auth/register', { username: 'bob', email: 'bob@example.com', password: 'bobpassword', acceptTerms: true });
     assert.equal(r.status, 201);
+    assert.equal(r.data.verificationSent, true);
+
+    // Unconfirmed members can't write reviews yet (anti-spam); alice and bob confirm.
+    r = await alice('PUT', '/me/items/1/review', { body: 'Spam spam spam spam.' });
+    assert.equal(r.data.code, 'EMAIL_NOT_CONFIRMED');
+    for (const to of ['alice@example.com', 'bob@example.com']) {
+      assert.equal((await guest('POST', '/auth/verify-email', { token: tokenOf(lastMail(to)) })).status, 200);
+    }
 
     r = await guest('POST', '/auth/login', { login: 'alice', password: 'wrong-password' });
     assert.equal(r.status, 401);
@@ -756,8 +767,9 @@ describe('franchises, tags and shelves', () => {
     assert.deepEqual(draft.watchOrder.map((t) => t.itemId), [ids.movie, ids.fresh, null]);
     assert.deepEqual(draft.lists[0].sections.map((s) => s.titles.map((t) => t.itemId)), [[ids.movie], [ids.fresh, ids.show]]);
 
-    // Nothing is saved until the admin applies it.
-    r = await guest('GET', `/franchises/${id}`);
+    // Nothing is saved until the admin applies it (an empty franchise isn't public yet).
+    assert.equal((await guest('GET', `/franchises/${id}`)).status, 404);
+    r = await admin('GET', `/franchises/${id}`);
     assert.equal(r.data.items.length, 0);
     r = await admin('POST', `/admin/franchises/${id}/apply`, {
       tagline: draft.tagline,
@@ -791,7 +803,14 @@ describe('admin: users, support and history', () => {
     const me = (await admin('GET', '/admin/users?q=boss')).data.users[0];
     assert.equal((await admin('PATCH', `/admin/users/${me.id}`, { role: 'user' })).status, 400);
     assert.equal((await admin('DELETE', `/admin/users/${me.id}`)).status, 400);
-    assert.equal((await admin('DELETE', `/admin/users/${carolId}`)).status, 200);
+    // Acting on another admin needs the acting admin's own password (a stolen session isn't enough).
+    r = await admin('DELETE', `/admin/users/${carolId}`);
+    assert.equal(r.status, 403);
+    assert.equal(r.data.code, 'CONFIRM_REQUIRED');
+    assert.equal((await admin('DELETE', `/admin/users/${carolId}`, { password: 'wrong' })).status, 403);
+    assert.equal((await admin('DELETE', `/admin/users/${carolId}`, { password: 'longpassword' })).status, 200);
+    const log = (await admin('GET', '/admin/log')).data.entries.map((e) => e.action);
+    assert.ok(log.includes('user_delete') && log.includes('user_role') && log.includes('user_add'));
     // Deleted users are logged out at once.
     assert.equal((await carol('GET', '/admin/users')).status, 401);
   });
@@ -1278,9 +1297,97 @@ describe('getting back in, account settings and privacy', () => {
     assert.equal(r.data.messages[0].author, 'Lou');
     r = await admin('POST', `/admin/support/${thread.id}/messages`, { body: 'Here is how to get back in.' });
     assert.equal(r.status, 200);
-    assert.equal(r.data.emailed, false, 'no email service in tests, so the admin is told to write themselves');
+    assert.equal(r.data.emailed, true);
     const mail = lastMail('locked@example.com');
     assert.match(mail.text, /Here is how to get back in/);
+  });
+
+  test('changing the password cancels a pending email change and old reset links', async () => {
+    const erin = client();
+    await erin('POST', '/auth/register', { username: 'erin', email: 'erin@example.com', password: 'erinpass11', acceptTerms: true });
+    // Someone who got into erin's account asks to move it to their own address...
+    let r = await erin('PUT', '/me/account/email', { password: 'erinpass11', email: 'thief@example.com' });
+    assert.equal(r.data.pendingEmail, 'thief@example.com');
+    const thiefLink = tokenOf(lastMail('thief@example.com'));
+    await guest('POST', '/auth/forgot-password', { email: 'erin@example.com' });
+    const oldReset = tokenOf(lastMail('erin@example.com'));
+    // ...erin changes the password, as the warning email says.
+    r = await erin('PUT', '/me/account/password', { current: 'erinpass11', password: 'erinpass22' });
+    assert.equal(r.status, 200);
+    assert.equal((await guest('POST', '/auth/verify-email', { token: thiefLink })).status, 400);
+    assert.equal((await client()('POST', '/auth/reset-password', { token: oldReset, password: 'thiefpass1' })).status, 400);
+    assert.equal((await erin('GET', '/me/account')).data.email, 'erin@example.com');
+
+    // A reset link also cancels a pending change.
+    await erin('PUT', '/me/account/email', { password: 'erinpass22', email: 'thief2@example.com' });
+    const thief2 = tokenOf(lastMail('thief2@example.com'));
+    await guest('POST', '/auth/forgot-password', { email: 'erin@example.com' });
+    await client()('POST', '/auth/reset-password', { token: tokenOf(lastMail('erin@example.com')), password: 'erinpass33' });
+    assert.equal((await guest('POST', '/auth/verify-email', { token: thief2 })).status, 400);
+
+    // And it can be cancelled from Settings.
+    await erin('POST', '/auth/login', { login: 'erin', password: 'erinpass33' });
+    await erin('PUT', '/me/account/email', { password: 'erinpass33', email: 'erin.new@example.com' });
+    r = await erin('DELETE', '/me/account/email');
+    assert.equal(r.data.pendingEmail, null);
+  });
+
+  test("failed emails are reported, not shown as sent", async () => {
+    const fay = client();
+    let r = await fay('POST', '/auth/register', { username: 'fay', email: 'fay@bounce.example', password: 'faypass111', acceptTerms: true });
+    assert.equal(r.status, 201);
+    assert.equal(r.data.verificationSent, false);
+    assert.equal((await fay('POST', '/auth/resend-verification')).status, 503);
+    r = await guest('POST', '/auth/forgot-password', { email: 'fay@bounce.example' });
+    assert.equal(r.status, 503);
+    assert.equal(r.data.code, 'MAIL_FAILED');
+    r = await alice('PUT', '/me/account/email', { password: 'alicepass1', email: 'alice@bounce.example' });
+    assert.equal(r.status, 503);
+    assert.equal((await alice('GET', '/me/account')).data.pendingEmail, null, 'nothing pending when the link never went out');
+    // Unknown addresses still get the same quiet answer.
+    assert.equal((await guest('POST', '/auth/forgot-password', { email: 'ghost@bounce.example' })).status, 200);
+    const { mail } = (await admin('GET', '/admin/overview')).data;
+    assert.equal(mail.configured, true);
+    assert.equal(mail.testSender, false);
+    assert.equal(mail.enabled, true);
+  });
+
+  test('with email turned off, nobody is asked to confirm and password resets go through the team', async () => {
+    const { config } = await import('../server/config.js');
+    config.emailFeatures = 'off';
+    try {
+      assert.equal((await guest('GET', '/auth/me')).data.emailEnabled, false);
+      assert.equal((await guest('GET', '/site')).data.emailEnabled, false);
+      const gil = client();
+      let r = await gil('POST', '/auth/register', { username: 'gil', email: 'gil@example.com', password: 'gilpassword9', acceptTerms: true });
+      assert.equal(r.status, 201);
+      assert.equal(r.data.verificationSent, null, 'nothing sent, nothing to warn about');
+      assert.equal(lastMail('gil@example.com'), undefined);
+      // Unconfirmed members can still review.
+      await gil('PUT', `/me/items/${ids.movie}/status`, { status: 'completed' });
+      assert.equal((await gil('PUT', `/me/items/${ids.movie}/review`, { body: 'Loved it.' })).status, 200);
+      r = await guest('POST', '/auth/forgot-password', { email: 'gil@example.com' });
+      assert.equal(r.status, 503);
+      assert.equal(r.data.code, 'EMAIL_OFF');
+      assert.equal((await gil('POST', '/auth/resend-verification')).data.code, 'EMAIL_OFF');
+      // Changing the email applies at once (after the password), unconfirmed.
+      r = await gil('PUT', '/me/account/email', { password: 'gilpassword9', email: 'gil2@example.com' });
+      assert.equal(r.status, 200);
+      assert.equal(r.data.email, 'gil2@example.com');
+      assert.equal(r.data.emailVerified, false);
+      // The admin still sees who hasn't confirmed, and can still make a reset link.
+      const row = (await admin('GET', '/admin/users?q=gil')).data.users[0];
+      assert.equal(row.emailVerified, false);
+      assert.equal((await admin('POST', `/admin/users/${row.id}/reset-link`)).status, 200);
+    } finally {
+      config.emailFeatures = 'auto';
+    }
+  });
+
+  test('adult titles never enter the catalog', async () => {
+    const r = await admin('POST', '/admin/import', { type: 'movie', sourceId: '9666' });
+    assert.equal(r.status, 422);
+    assert.equal(r.data.code, 'ADULT_TITLE');
   });
 
   test('members change their username, email and password', async () => {
@@ -1412,7 +1519,7 @@ describe('getting back in, account settings and privacy', () => {
     html = await (await fetch(`${base}/settings`)).text();
     assert.match(html, /noindex/);
     html = await (await fetch(`${base}/`)).text();
-    assert.match(html, /og-image\.png/);
+    assert.match(html, /og-image\.jpg/);
     assert.match(html, /manifest\.webmanifest/);
 
     const robots = await (await fetch(`${base}/robots.txt`)).text();
@@ -1421,8 +1528,222 @@ describe('getting back in, account settings and privacy', () => {
     const sitemap = await (await fetch(`${base}/sitemap.xml`)).text();
     assert.match(sitemap, /<urlset/);
     assert.ok(sitemap.includes(`/item/${ids.movie}</loc>`));
-    for (const file of ['/og-image.png', '/apple-touch-icon.png', '/icon-192.png', '/icon-512.png', '/manifest.webmanifest']) {
+    for (const file of ['/og-image.jpg', '/apple-touch-icon.png', '/icon-192.png', '/icon-512.png', '/manifest.webmanifest']) {
       assert.equal((await fetch(base + file)).status, 200, file);
     }
+  });
+  test('admins suspend members; suspended members are logged out and hidden', async () => {
+    const helen = client();
+    let r = await helen('POST', '/auth/register', { username: 'helen', email: 'helen@example.com', password: 'helens-secret-9', acceptTerms: true });
+    const helenId = r.data.user.id;
+    await helen('PUT', `/me/items/${ids.movie}/status`, { status: 'completed' });
+    // (helen confirms her email so she may review)
+    await helen('POST', '/auth/verify-email', { token: tokenOf(lastMail('helen@example.com')) });
+    assert.equal((await helen('PUT', `/me/items/${ids.movie}/review`, { body: 'Helen was here.' })).status, 200);
+
+    assert.equal((await alice('PUT', `/admin/users/${helenId}/suspension`, { suspended: true })).status, 403, 'members cannot suspend');
+    r = await admin('PUT', `/admin/users/${helenId}/suspension`, { suspended: true, reason: 'Spam' });
+    assert.equal(r.status, 200);
+    assert.equal((await helen('GET', '/auth/me')).data.user, null, 'logged out at once');
+    r = await helen('POST', '/auth/login', { login: 'helen', password: 'helens-secret-9' });
+    assert.equal(r.status, 403);
+    assert.equal(r.data.code, 'SUSPENDED');
+    assert.equal((await guest('GET', '/users/helen')).status, 404);
+    assert.equal((await admin('GET', '/users/helen')).status, 200, 'admins still see them');
+    const reviews = (await guest('GET', `/items/${ids.movie}/reviews`)).data.reviews;
+    assert.ok(!reviews.some((x) => x.user.username === 'helen'), 'their reviews are hidden');
+    assert.equal((await admin('GET', '/admin/users?q=helen')).data.users[0].suspended.reason, 'Spam');
+
+    assert.equal((await admin('PUT', `/admin/users/${helenId}/suspension`, { suspended: false })).status, 200);
+    assert.equal((await helen('POST', '/auth/login', { login: 'helen', password: 'helens-secret-9' })).status, 200);
+    assert.ok((await guest('GET', `/items/${ids.movie}/reviews`)).data.reviews.some((x) => x.user.username === 'helen'));
+  });
+
+  test('admins hide titles (reversible) or delete them for good', async () => {
+    let r = await admin('PUT', `/admin/items/${ids.game}/hidden`, { hidden: true });
+    assert.equal(r.status, 200);
+    assert.equal(r.data.item.hidden, true);
+    assert.equal((await guest('GET', `/items/${ids.game}`)).status, 404);
+    assert.equal((await alice('GET', `/items/${ids.game}`)).status, 404);
+    assert.equal((await admin('GET', `/items/${ids.game}`)).status, 200);
+    const title = r.data.item.title;
+    assert.ok(!(await guest('GET', `/search?q=${encodeURIComponent(title)}`)).data.items.some((i) => i.id === ids.game));
+    assert.ok(!(await (await fetch(`${base}/sitemap.xml`)).text()).includes(`/item/${ids.game}<`));
+    assert.equal((await fetch(`${base}/item/${ids.game}`)).status, 404);
+    assert.ok((await admin('GET', `/admin/items?q=${encodeURIComponent(title)}`)).data.items.find((i) => i.id === ids.game).hidden);
+    r = await admin('PUT', `/admin/items/${ids.game}/hidden`, { hidden: false });
+    assert.equal(r.data.item.hidden, false);
+    assert.equal((await guest('GET', `/items/${ids.game}`)).status, 200);
+
+    r = await admin('POST', '/admin/items', { type: 'movie', title: 'Delete Me Please', releaseDate: '2001-01-01' });
+    const doomed = r.data.itemId;
+    assert.equal((await admin('DELETE', `/admin/items/${doomed}`)).status, 400, 'needs confirm: true');
+    assert.equal((await alice('DELETE', `/admin/items/${doomed}`, { confirm: true })).status, 403);
+    assert.equal((await admin('DELETE', `/admin/items/${doomed}`, { confirm: true })).status, 200);
+    assert.equal((await admin('GET', `/items/${doomed}`)).status, 404);
+
+    const log = (await admin('GET', '/admin/log')).data;
+    const actions = log.entries.map((e) => e.action);
+    for (const a of ['item_delete', 'item_hide', 'item_unhide', 'user_suspend', 'user_unsuspend']) assert.ok(actions.includes(a), a);
+    assert.equal(log.entries.find((e) => e.action === 'item_delete').target.label, 'Delete Me Please');
+    assert.equal((await alice('GET', '/admin/log')).status, 403);
+  });
+
+  test('a private profile shows its lists only to its owner', async () => {
+    let r = await alice('PUT', '/me/account/privacy', { profilePrivate: true });
+    assert.equal(r.data.profilePrivate, true);
+    r = await guest('GET', '/users/alice');
+    assert.equal(r.status, 200);
+    assert.equal(r.data.private, true);
+    assert.equal(r.data.stats, undefined);
+    assert.equal((await bob('GET', '/users/alice/movies')).data.code, 'PRIVATE_PROFILE');
+    r = await alice('GET', '/users/alice');
+    assert.equal(r.data.private, false);
+    assert.equal(r.data.profilePrivate, true);
+    assert.ok(r.data.stats);
+    assert.equal((await admin('GET', '/users/alice/movies')).status, 200);
+    const feed = (await bob('GET', '/me/feed')).data;
+    assert.ok(!feed.entries.some((e) => e.user.username === 'alice'), 'not in other people’s feeds');
+    const html = await (await fetch(`${base}/u/alice`)).text();
+    assert.match(html, /noindex/);
+    await alice('PUT', '/me/account/privacy', { profilePrivate: false });
+    assert.equal((await guest('GET', '/users/alice')).data.private, false);
+  });
+
+  test('two-step login with an authenticator app, and backup codes', async () => {
+    const { codeAt, currentStep } = await import('../server/lib/totp.js');
+    const ivy = client();
+    await ivy('POST', '/auth/register', { username: 'ivy', email: 'ivy@example.com', password: 'ivy-password-77', acceptTerms: true });
+    let r = await ivy('POST', '/me/account/two-step/setup');
+    assert.match(r.data.qr, /^data:image\/svg\+xml;base64,/);
+    const secret = r.data.secret.replace(/\s/g, '');
+    assert.equal((await ivy('POST', '/me/account/two-step', { password: 'ivy-password-77', code: '000000' })).status, 400);
+    const step = currentStep();
+    r = await ivy('POST', '/me/account/two-step', { password: 'ivy-password-77', code: codeAt(secret, step) });
+    assert.equal(r.status, 200);
+    assert.equal(r.data.twoStep.enabled, true);
+    assert.equal(r.data.backupCodes.length, 10);
+    const [backup, spare] = r.data.backupCodes;
+
+    const phone = client();
+    r = await phone('POST', '/auth/login', { login: 'ivy', password: 'ivy-password-77' });
+    assert.equal(r.data.twoStep, true);
+    assert.equal(r.data.user, undefined, 'no session from the password alone');
+    assert.equal((await phone('GET', '/auth/me')).data.user, null);
+    const ticket = r.data.ticket;
+    assert.equal((await phone('POST', '/auth/login/code', { ticket, code: '123456' })).data.code, 'BAD_CODE');
+    assert.equal((await phone('POST', '/auth/login/code', { ticket, code: codeAt(secret, step) })).data.code, 'BAD_CODE', 'a used code cannot be replayed');
+    r = await phone('POST', '/auth/login/code', { ticket, code: codeAt(secret, step + 1) });
+    assert.equal(r.status, 200);
+    assert.equal(r.data.user.username, 'ivy');
+    assert.equal((await phone('POST', '/auth/login/code', { ticket, code: codeAt(secret, step + 1) })).data.code, 'BAD_TICKET', 'tickets work once');
+
+    // A backup code works once.
+    const laptop = client();
+    let t = (await laptop('POST', '/auth/login', { login: 'ivy', password: 'ivy-password-77' })).data.ticket;
+    assert.equal((await laptop('POST', '/auth/login/code', { ticket: t, code: backup })).status, 200);
+    t = (await client()('POST', '/auth/login', { login: 'ivy', password: 'ivy-password-77' })).data.ticket;
+    assert.equal((await guest('POST', '/auth/login/code', { ticket: t, code: backup })).data.code, 'BAD_CODE');
+    assert.equal((await ivy('GET', '/me/account')).data.twoStep.backupCodesLeft, 9);
+
+    // Turning it off needs the password and a code.
+    assert.equal((await ivy('DELETE', '/me/account/two-step', { password: 'ivy-password-77', code: '111111' })).status, 400);
+    r = await ivy('DELETE', '/me/account/two-step', { password: 'ivy-password-77', code: spare });
+    assert.equal(r.status, 200);
+    assert.equal(r.data.twoStep.enabled, false);
+    assert.ok((await client()('POST', '/auth/login', { login: 'ivy', password: 'ivy-password-77' })).data.user);
+  });
+
+  test('common passwords and passwords that are just the username are refused', async () => {
+    const kim = client();
+    for (const password of ['12345678', 'password1', 'qwertyuiop', 'kimberly2024!']) {
+      const r = await kim('POST', '/auth/register', { username: 'kimberly', email: 'kim@example.com', password, acceptTerms: true });
+      assert.equal(r.status, 400, password);
+      assert.equal(r.data.code, 'WEAK_PASSWORD', password);
+    }
+    assert.equal((await kim('POST', '/auth/register', { username: 'kimberly', email: 'kim@example.com', password: 'violet-otter-42', acceptTerms: true })).status, 201);
+    assert.equal((await kim('PUT', '/me/account/password', { current: 'violet-otter-42', password: '11111111' })).data.code, 'WEAK_PASSWORD');
+  });
+
+  test('wrong passwords are limited per account too, and unknown accounts get the same answer', async () => {
+    const leo = client();
+    await leo('POST', '/auth/register', { username: 'leo', email: 'leo@example.com', password: 'leo-real-pass-5', acceptTerms: true });
+    for (let n = 0; n < 10; n += 1) assert.equal((await guest('POST', '/auth/login', { login: 'leo', password: `guess-${n}` })).status, 401);
+    const r = await guest('POST', '/auth/login', { login: 'LEO', password: 'leo-real-pass-5' });
+    assert.equal(r.status, 429, 'locked for a while, even with the right password');
+    const nobody = await guest('POST', '/auth/login', { login: 'nobody-here', password: 'whatever1' });
+    assert.equal(nobody.status, 401);
+    assert.equal(nobody.data.code, 'BAD_LOGIN');
+  });
+
+  test('bad input gets a clear answer, never "something went wrong"', async () => {
+    let res = await fetch(`${base}/api/auth/me`, { headers: { Cookie: 'digshelf_session=%E0%A4%A; other=%%%' } });
+    assert.equal(res.status, 200);
+    let r = await admin('PATCH', `/admin/items/${ids.movie}`, { releaseDate: '2024-02-31' });
+    assert.equal(r.status, 400);
+    r = await alice('PUT', `/me/items/${ids.movie}/rating`, { rating: 1e300 });
+    assert.equal(r.status, 400);
+    r = await admin('PATCH', `/admin/items/${ids.movie}`, { runtimeMinutes: 99999999999999999999 });
+    assert.equal(r.status, 400);
+    r = await alice('PUT', `/me/items/${ids.movie}/review`, { body: 'Nice\u0000film' });
+    assert.equal(r.status, 400);
+    assert.equal((await guest('GET', '/items/99999999999999')).status, 404);
+    // Pages that don't exist answer 404, with the app's page so it can say so nicely.
+    for (const path of ['/nope', '/item/999999', '/u/nobody-at-all', '/u/%E0%A4%A', '/person/999999']) {
+      res = await fetch(base + path);
+      assert.equal(res.status, 404, path);
+      assert.match(await res.text(), /id="app"/, path);
+    }
+    assert.equal((await fetch(`${base}/u/alice`)).status, 200);
+  });
+
+  test('a dropped database connection does not crash the server', async () => {
+    // Warm up a few pooled connections, then have Postgres cut every other connection.
+    await Promise.all([guest('GET', '/items?type=movie'), guest('GET', '/items?type=show'), guest('GET', '/items?type=game')]);
+    await pool.query(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()`);
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal((await guest('GET', `/items/${ids.movie}`)).status, 200);
+    assert.equal((await guest('GET', '/api-health-check-does-not-exist')).status, 404);
+  });
+
+  test('franchises with too few titles are shown only to admins', async () => {
+    const { config } = await import('../server/config.js');
+    const before = config.minFranchiseTitles;
+    config.minFranchiseTitles = 3;
+    try {
+      const r = await admin('POST', '/admin/franchises', { name: 'Tiny Duo' });
+      const tiny = r.data.franchiseId;
+      await admin('PUT', `/admin/franchises/${tiny}/items`, { itemIds: [ids.movie, ids.show] });
+      assert.equal((await guest('GET', `/franchises/${tiny}`)).status, 404);
+      assert.ok(!(await guest('GET', '/franchises')).data.franchises.some((f) => f.id === tiny));
+      const mine = (await admin('GET', '/franchises')).data.franchises.find((f) => f.id === tiny);
+      assert.equal(mine.isPublic, false);
+      assert.equal((await admin('GET', `/franchises/${tiny}`)).status, 200);
+      assert.ok(!(await guest('GET', `/items/${ids.movie}`)).data.franchises.some((f) => f.id === tiny));
+      await admin('PUT', `/admin/franchises/${tiny}/items`, { itemIds: [ids.movie, ids.show, ids.game] });
+      assert.equal((await guest('GET', `/franchises/${tiny}`)).status, 200);
+      assert.ok((await guest('GET', '/site')).data.franchises >= 1);
+      await admin('DELETE', `/admin/franchises/${tiny}`);
+    } finally {
+      config.minFranchiseTitles = before;
+    }
+  });
+
+  test('shows always get an episode length, even when the source leaves it empty', async () => {
+    const { showEpisodeLength } = await import('../server/services/sources/tmdb.js');
+    assert.equal(showEpisodeLength({ episode_run_time: [42] }), 42);
+    assert.equal(showEpisodeLength({ episode_run_time: [] }, [{ runtimeMinutes: 50 }, { runtimeMinutes: 58 }, { runtimeMinutes: 52 }]), 52);
+    assert.equal(showEpisodeLength({ episode_run_time: [], last_episode_to_air: { runtime: 33 } }, []), 33);
+    assert.equal(showEpisodeLength({ genres: [{ name: 'Animation' }, { name: 'Comedy' }] }), 25);
+    assert.equal(showEpisodeLength({ genres: [{ name: 'Crime' }, { name: 'Drama' }] }), 45);
+    const { rows } = await pool.query(`SELECT count(*)::int AS n FROM items WHERE type = 'show' AND coalesce(runtime_minutes, 0) = 0`);
+    assert.equal(rows[0].n, 0);
+  });
+
+  test('review spam is limited per member', async () => {
+    const statuses = [];
+    for (let n = 0; n < 22; n += 1) statuses.push((await bob('PUT', `/me/items/${ids.movie}/review`, { body: `Take number ${n} on this film.` })).status);
+    assert.equal(statuses.filter((s) => s === 200).length <= 20, true);
+    assert.equal(statuses.at(-1), 429);
   });
 });

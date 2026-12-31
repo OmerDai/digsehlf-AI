@@ -146,7 +146,9 @@ function toCard(row, userId) {
  * @param where   extra SQL condition using $2, $3, … (never user text!)
  * @param params  values for those placeholders
  */
-export async function listCards({ userId = null, where = 'TRUE', params = [], sort = 'release', orderBy = null, limit = 60, offset = 0 } = {}) {
+export async function listCards({ userId = null, where = 'TRUE', params = [], sort = 'release', orderBy = null, limit = 60, offset = 0, includeHidden = false } = {}) {
+  // Titles an admin hid are left out everywhere except the admin's own catalog list.
+  if (!includeHidden) where = `i.hidden_at IS NULL AND (${where})`;
   // orderBy is raw SQL from our own code (never user text); sort is a key of SORTS.
   orderBy ||= SORTS[sort] || SORTS.release;
   const safeLimit = Math.min(Math.max(Number(limit) || 60, 1), 200);
@@ -161,14 +163,14 @@ export async function listCards({ userId = null, where = 'TRUE', params = [], so
 
 /** How many items match a listCards-style condition ($1 is unused here, so start at $2). */
 export async function countCards({ where = 'TRUE', params = [] } = {}) {
-  const row = await one(`SELECT count(*)::int AS n FROM items i WHERE $1::int IS NULL AND (${where})`, [null, ...params]);
+  const row = await one(`SELECT count(*)::int AS n FROM items i WHERE $1::int IS NULL AND i.hidden_at IS NULL AND (${where})`, [null, ...params]);
   return row.n;
 }
 
 /** Everything an item page needs (except the viewer's tracking, see tracking.js). */
-export async function getItemDetail(itemId) {
+export async function getItemDetail(itemId, { includeHidden = true } = {}) {
   const item = await one('SELECT * FROM items WHERE id = $1', [itemId]);
-  if (!item) throw notFound('Item not found.');
+  if (!item || (item.hidden_at && !includeHidden)) throw notFound('Item not found.');
 
   const credits = await many(
     `SELECT c.id AS credit_id, c.kind, c.character, c.role, c.source, p.id AS person_id, p.name, p.photo_url
@@ -213,6 +215,7 @@ export async function getItemDetail(itemId) {
       releaseDate: item.release_date,
       runtimeMinutes: item.runtime_minutes,
       runtimeLocked: item.runtime_locked,
+      hidden: Boolean(item.hidden_at),
       description: item.description,
       posterUrl: item.poster_url,
       studio: item.studio,

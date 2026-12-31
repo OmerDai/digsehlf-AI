@@ -28,7 +28,7 @@ export async function search(query, userId, { limit = 8 } = {}) {
       [like, q, limit],
     ),
     many(
-      `SELECT id, username, role FROM users WHERE username ILIKE '%' || $1 || '%'
+      `SELECT id, username, role FROM users WHERE username ILIKE '%' || $1 || '%' AND suspended_at IS NULL
         ORDER BY ${rank('username').replaceAll('$LIT', '$2').replaceAll('$LIKE', '$1')}, username LIMIT $3`,
       [like, q, limit],
     ),

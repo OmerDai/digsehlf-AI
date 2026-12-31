@@ -6,6 +6,7 @@
 //   release — everything by release date (automatic)
 //   rating  — everything rated, best DigShelf average first (automatic)
 //   manual  — picked titles in any order, split into sections ("Phase One"…)
+import { config } from '../config.js';
 import { many, one, run, transaction } from '../db.js';
 import { badRequest, conflict, notFound } from '../lib/errors.js';
 import { listCards } from './catalog.js';
@@ -31,6 +32,7 @@ const toJson = (f) => ({
   parentId: f.parent_id,
   itemCount: f.item_count ?? undefined,
   posters: f.posters ?? undefined,
+  isPublic: f.is_public ?? undefined,
 });
 
 export const LIST_KINDS = ['manual', 'release', 'rating'];
@@ -39,20 +41,40 @@ const DEFAULT_LISTS = [
   { name: 'Top rated', kind: 'rating' },
 ];
 
-export async function listFranchises() {
+// A franchise needs this many visible titles before members see it: a "franchise" with
+// one or two titles looks unfinished. Admins always see every franchise.
+const minTitles = () => config.minFranchiseTitles;
+const publicCountSql = (param) =>
+  `(SELECT count(DISTINCT fi.item_id) FROM franchise_items fi JOIN items i ON i.id = fi.item_id
+     WHERE i.hidden_at IS NULL AND fi.franchise_id IN (${subtreeSql(param)}))`;
+
+/** The ids of franchises with enough titles to show the public. */
+export async function publicFranchiseIds() {
+  return (await many(`SELECT f.id FROM franchises f WHERE ${publicCountSql('f.id')} >= ${minTitles()}`)).map((r) => r.id);
+}
+
+/** Franchises with enough titles to show the public. */
+export async function countPublicFranchises() {
+  return (await one(`SELECT count(*)::int AS n FROM franchises f WHERE ${publicCountSql('f.id')} >= ${minTitles()}`)).n;
+}
+
+export async function listFranchises({ all = false } = {}) {
   const rows = await many(
-    `SELECT f.*, (SELECT count(DISTINCT item_id)::int FROM franchise_items WHERE franchise_id IN (${subtreeSql('f.id')})) AS item_count,
+    `SELECT f.*, ${publicCountSql('f.id')} >= ${minTitles()} AS is_public, (SELECT count(DISTINCT item_id)::int FROM franchise_items WHERE franchise_id IN (${subtreeSql('f.id')})) AS item_count,
             (SELECT array_agg(poster_url) FROM (
                SELECT i.poster_url FROM items i
                 WHERE i.id IN (${franchiseItemIdsSql('f.id')}) AND i.poster_url IS NOT NULL
                 ORDER BY i.release_date NULLS LAST LIMIT 4) p) AS posters
-       FROM franchises f ORDER BY lower(f.name)`,
+       FROM franchises f
+      WHERE $1::boolean OR ${publicCountSql('f.id')} >= ${minTitles()}
+      ORDER BY lower(f.name)`,
+    [all],
   );
   return rows.map(toJson);
 }
 
-export async function getFranchise(id, userId) {
-  const f = await one('SELECT * FROM franchises WHERE id = $1', [id]);
+export async function getFranchise(id, userId, { all = true } = {}) {
+  const f = await one(`SELECT * FROM franchises WHERE id = $1 AND ($2::boolean OR ${publicCountSql('$1')} >= ${minTitles()})`, [id, all]);
   if (!f) throw notFound('Franchise not found.');
 
   // Parents, nearest last: Marvel › MCU
@@ -136,7 +158,7 @@ export async function franchisesOfItem(itemId) {
   return many(
     `SELECT f.id, f.name, p.id AS parent_id, p.name AS parent_name
        FROM franchise_items fi JOIN franchises f ON f.id = fi.franchise_id LEFT JOIN franchises p ON p.id = f.parent_id
-      WHERE fi.item_id = $1 ORDER BY lower(f.name)`,
+      WHERE fi.item_id = $1 AND ${publicCountSql('f.id')} >= ${minTitles()} ORDER BY lower(f.name)`,
     [itemId],
   ).then((rows) => rows.map((r) => ({ id: r.id, name: r.name, parent: r.parent_id ? { id: r.parent_id, name: r.parent_name } : null })));
 }

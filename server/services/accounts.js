@@ -9,9 +9,11 @@ import { checkPassword, hashPassword } from '../auth.js';
 import { config } from '../config.js';
 import { many, one, run, transaction } from '../db.js';
 import { HttpError, badRequest, conflict, notFound } from '../lib/errors.js';
-import { sendMail, siteUrl } from './mailer.js';
+import { emailEnabled, sendMail, siteUrl } from './mailer.js';
+import { weakPasswordReason } from '../lib/common-passwords.js';
 
 const HOURS = { verify_email: 72, reset_password: 1, change_email: 24 };
+const mailFailed = (message) => new HttpError(503, message, 'MAIL_FAILED');
 const hash = (token) => crypto.createHash('sha256').update(token).digest('hex');
 
 // ── Checks shared by sign-up, the admin's "add member" and account settings ──
@@ -24,9 +26,12 @@ export function checkEmail(email) {
   if (clean.length > 200 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) throw badRequest('Please enter a valid email address.');
   return clean;
 }
-export function checkNewPassword(password) {
+/** who: { username, email } of the account, so the password can't just be one of them. */
+export function checkNewPassword(password, who = {}) {
   if (typeof password !== 'string' || password.length < 8) throw badRequest('Passwords need at least 8 characters.');
   if (password.length > 200) throw badRequest('That password is too long.');
+  const weak = weakPasswordReason(password, who);
+  if (weak) throw new HttpError(400, weak, 'WEAK_PASSWORD');
   return password;
 }
 
@@ -81,12 +86,19 @@ async function takeToken(db, token, purposes) {
 
 // ── Confirming an email address ─────────────────────────────────────────
 export async function sendVerification(user, req) {
+  if (!emailEnabled()) return false; // email is off: nobody is asked to confirm
   const token = await createToken(user.id, 'verify_email');
+  let url;
+  try {
+    url = `${siteUrl(req)}/verify-email?token=${token}`;
+  } catch {
+    return false;
+  }
   return sendMail({
     to: user.email,
     subject: 'Confirm your email for DigShelf',
     paragraphs: [`Hi ${user.username},`, 'Please confirm this is your email address. It lets you reset your password if you ever forget it.'],
-    button: { label: 'Confirm my email', url: `${siteUrl(req)}/verify-email?token=${token}` },
+    button: { label: 'Confirm my email', url },
     footer: "Didn't sign up for DigShelf? You can ignore this email; nothing happens without a click.",
   });
 }
@@ -109,17 +121,24 @@ export async function confirmEmail(token) {
 
 // ── Password reset ──────────────────────────────────────────────────────
 /** "Forgot password": always answers the same, so it can't be used to find out who has an account. */
+const emailOff = () =>
+  new HttpError(503, 'Password reset by email is temporarily not working. Please contact the team and we’ll help you get back in.', 'EMAIL_OFF');
+
 export async function requestPasswordReset(email, req) {
+  if (!emailEnabled()) throw emailOff();
   const user = await one('SELECT id, username, email FROM users WHERE lower(email) = lower($1)', [String(email ?? '').trim()]);
   if (!user) return;
   const token = await createToken(user.id, 'reset_password');
-  await sendMail({
+  const sent = await sendMail({
     to: user.email,
     subject: 'Reset your DigShelf password',
     paragraphs: [`Hi ${user.username},`, 'Someone (hopefully you) asked to reset the password for your DigShelf account. The link works once, for one hour.'],
     button: { label: 'Choose a new password', url: `${siteUrl(req)}/reset-password?token=${token}` },
     footer: "Didn't ask for this? Ignore this email: your password stays the same.",
   });
+  // Saying so tells this visitor the address has an account, but only while email is broken —
+  // better than a cheerful "sent!" that leaves a locked-out member waiting forever.
+  if (!sent) throw mailFailed("We couldn't send the email right now. Please try again later, or contact the team.");
 }
 
 /** An admin makes a reset link to pass on to a member who is locked out (valid 24 hours). */
@@ -133,11 +152,15 @@ export async function adminResetLink(userId, req) {
 /** Set a new password from a reset link. Logs out everywhere; the link also proves the email is theirs. */
 export async function resetPassword(token, password) {
   checkNewPassword(password);
-  const passwordHash = await hashPassword(password);
   return transaction(async (db) => {
     const row = await takeToken(db, token, ['reset_password']);
+    // A refused password rolls the transaction back, so the link still works for a better one.
+    checkNewPassword(password, await db.one('SELECT username, email FROM users WHERE id = $1', [row.user_id]));
+    const passwordHash = await hashPassword(password);
     await db.run('UPDATE users SET password_hash = $2, email_verified_at = coalesce(email_verified_at, now()) WHERE id = $1', [row.user_id, passwordHash]);
     await db.run('DELETE FROM sessions WHERE user_id = $1', [row.user_id]);
+    // Any other reset link or pending email change (maybe started by someone else) stops working.
+    await db.run(`DELETE FROM account_tokens WHERE user_id = $1 AND purpose IN ('reset_password', 'change_email')`, [row.user_id]);
     await promoteIfListed(db, row.user_id);
     return row.user_id;
   });
@@ -152,7 +175,10 @@ async function requirePassword(userId, password) {
 }
 
 export async function accountInfo(userId) {
-  const u = await one('SELECT id, username, email, role, created_at, email_verified_at, terms_accepted_at FROM users WHERE id = $1', [userId]);
+  const u = await one(
+    'SELECT id, username, email, role, created_at, email_verified_at, terms_accepted_at, profile_private, totp_enabled_at, cardinality(totp_backup_codes) AS backups FROM users WHERE id = $1',
+    [userId],
+  );
   if (!u) throw notFound('User not found.');
   const pending = await one(`SELECT new_email FROM account_tokens WHERE user_id = $1 AND purpose = 'change_email' AND expires_at > now()`, [userId]);
   const blocked = await many('SELECT u.id, u.username FROM blocks b JOIN users u ON u.id = b.blocked_id WHERE b.blocker_id = $1 ORDER BY u.username', [userId]);
@@ -164,16 +190,29 @@ export async function accountInfo(userId) {
     role: u.role,
     joined: u.created_at,
     blocked,
-    mailEnabled: Boolean(config.resendApiKey),
+    mailEnabled: emailEnabled(),
+    profilePrivate: u.profile_private,
+    twoStep: { enabled: Boolean(u.totp_enabled_at), backupCodesLeft: u.backups },
   };
 }
 
 /** Logged-in members change their password; their other sessions are logged out. */
 export async function changePassword(userId, { current, password }, keepSessionHash) {
   await requirePassword(userId, current);
-  checkNewPassword(password);
-  await run('UPDATE users SET password_hash = $2 WHERE id = $1', [userId, await hashPassword(password)]);
-  await run('DELETE FROM sessions WHERE user_id = $1 AND token_hash <> $2', [userId, keepSessionHash ?? '']);
+  checkNewPassword(password, await one('SELECT username, email FROM users WHERE id = $1', [userId]));
+  const passwordHash = await hashPassword(password);
+  await transaction(async (db) => {
+    await db.run('UPDATE users SET password_hash = $2 WHERE id = $1', [userId, passwordHash]);
+    await db.run('DELETE FROM sessions WHERE user_id = $1 AND token_hash <> $2', [userId, keepSessionHash ?? '']);
+    // If someone else got in and asked to move the account to their email, or asked for a
+    // reset link, changing the password cancels it — as the "email is being changed" warning promises.
+    await db.run(`DELETE FROM account_tokens WHERE user_id = $1 AND purpose IN ('reset_password', 'change_email')`, [userId]);
+  });
+}
+
+/** Cancel a pending email change (also happens on any password change). */
+export async function cancelEmailChange(userId) {
+  await run(`DELETE FROM account_tokens WHERE user_id = $1 AND purpose = 'change_email'`, [userId]);
 }
 
 /** A new email only takes effect once a link sent to it is clicked. */
@@ -182,19 +221,36 @@ export async function changeEmail(user, { password, email }, req) {
   const clean = checkEmail(email);
   if (clean.toLowerCase() === user.email.toLowerCase()) throw badRequest('That is already your email.');
   if (await one('SELECT 1 AS x FROM users WHERE lower(email) = lower($1)', [clean])) throw conflict('An account with that email already exists.');
+  // While email is off, the new address is used at once (the password was checked above).
+  // It counts as unconfirmed, and nobody is ever promoted from an unconfirmed address.
+  if (!emailEnabled()) {
+    await transaction(async (db) => {
+      await db.run('UPDATE users SET email = $2, email_verified_at = NULL WHERE id = $1', [user.id, clean]);
+      await db.run(`DELETE FROM account_tokens WHERE user_id = $1 AND purpose IN ('verify_email', 'change_email')`, [user.id]);
+    });
+    return { changed: true };
+  }
   const token = await createToken(user.id, 'change_email', { newEmail: clean });
-  await sendMail({
+  const sent = await sendMail({
     to: clean,
     subject: 'Confirm your new email for DigShelf',
     paragraphs: [`Hi ${user.username},`, `Click below to use ${clean} for your DigShelf account. Until then, your old address stays in use.`],
     button: { label: 'Use this email', url: `${siteUrl(req)}/verify-email?token=${token}` },
     footer: "Didn't ask for this? Ignore this email and nothing changes.",
   });
+  if (!sent) {
+    await cancelEmailChange(user.id);
+    throw mailFailed(`We couldn't send the confirmation email to ${clean}, so nothing changed.`);
+  }
   // Let the old address know, in case it wasn't them.
   await sendMail({
     to: user.email,
     subject: 'Your DigShelf email is being changed',
-    paragraphs: [`Hi ${user.username},`, `Someone asked to change your DigShelf email to ${clean}. It changes only once that address confirms.`, "If this wasn't you, change your password now."],
+    paragraphs: [
+      `Hi ${user.username},`,
+      `Someone asked to change your DigShelf email to ${clean}. It changes only once that address confirms.`,
+      "If this wasn't you, change your password now (or reset it from the login page): that cancels the change.",
+    ],
   });
 }
 
@@ -219,7 +275,7 @@ export async function deleteAccount(userId, { password }) {
 /** Everything DigShelf keeps about a member, as one JSON document ("download my data"). */
 export async function exportData(userId) {
   const q = (sql) => many(sql, [userId]);
-  const [account] = await q('SELECT username, email, role, created_at, email_verified_at, terms_accepted_at FROM users WHERE id = $1');
+  const [account] = await q('SELECT username, email, role, created_at, email_verified_at, terms_accepted_at, profile_private FROM users WHERE id = $1');
   if (!account) throw notFound('User not found.');
   const [titles, episodes, reviews, following, followers, activity, blocks, reports, threads, sessions] = await Promise.all([
     q(`SELECT i.type, i.title, i.release_date, ui.status, ui.rating, ui.liked, ui.in_watchlist, ui.watchlist_added_at, ui.favorite_at, ui.created_at AS added_at, ui.updated_at

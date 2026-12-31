@@ -1,5 +1,6 @@
 // The tiny bit of global state the browser keeps: who is logged in.
-export const state = { user: null };
+// emailEnabled: false while the site can't send email (no confirmations, resets via the team).
+export const state = { user: null, emailEnabled: true };
 
 const listeners = new Set();
 

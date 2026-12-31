@@ -1,5 +1,6 @@
 // Bits shared by the admin pages.
 import { h, icon } from '../../dom.js';
+import { openModal } from '../../ui.js';
 
 export function adminHead(title, subtitle, back = { href: '/admin', label: 'Admin' }) {
   return h(
@@ -43,3 +44,50 @@ export function imagePreview(input, { round = false, label = 'Preview' } = {}) {
 }
 
 export const adminBack = () => h('a', { class: 'crumb', href: '/admin' }, '← Admin');
+
+/**
+ * Run an admin action; if the server asks for the admin's password (acting on another
+ * admin), ask for it (and a two-step code when needed) and try once more.
+ * Resolves to the result, or undefined when the admin cancels.
+ */
+export async function withAdminConfirm(run) {
+  try {
+    return await run({});
+  } catch (error) {
+    if (error.code !== 'CONFIRM_REQUIRED') throw error;
+    const creds = await askAdminPassword(Boolean(error.data?.needsCode));
+    if (!creds) return undefined;
+    return run(creds);
+  }
+}
+
+function askAdminPassword(needsCode) {
+  return new Promise((resolve) => {
+    const password = h('input', { class: 'input', type: 'password', autocomplete: 'current-password' });
+    const code = needsCode ? h('input', { class: 'input', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: '11' }) : null;
+    let done = false;
+    const finish = (value) => {
+      if (done) return;
+      done = true;
+      resolve(value);
+    };
+    {
+      openModal({
+        title: 'Confirm it’s you',
+        content: h(
+          'div',
+          { class: 'form-fields' },
+          h('p', { class: 'muted' }, 'This changes another admin, so please confirm with your own password.'),
+          field('Your password', password),
+          code ? field('Code from your authenticator app', code) : null,
+        ),
+        actions: [
+          { label: 'Cancel', className: 'btn--ghost', value: false },
+          { label: 'Confirm', className: 'btn--accent', onClick: (close) => { close(true); finish({ password: password.value, code: code?.value }); } },
+        ],
+        onClose: () => finish(null),
+      });
+      setTimeout(() => password.focus(), 50);
+    }
+  });
+}

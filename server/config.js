@@ -32,6 +32,16 @@ export const config = {
   // Without a key, nothing is sent: links are printed to the server log in development.
   resendApiKey: process.env.RESEND_API_KEY || '',
   mailFrom: process.env.MAIL_FROM || 'DigShelf <onboarding@resend.dev>',
+  // "off" turns every email feature off for members (confirming addresses, emailed password
+  // resets). "auto" (default): on once a key and your own sender domain are set up.
+  emailFeatures: (process.env.EMAIL_FEATURES || 'auto').toLowerCase(),
+
+  // Who runs the site, shown in the privacy policy (privacy laws ask for this).
+  operatorName: (process.env.OPERATOR_NAME || '').trim(),
+  contactEmail: (process.env.CONTACT_EMAIL || '').trim(),
+
+  // A franchise appears for members once it has this many titles (admins always see all).
+  minFranchiseTitles: number('MIN_FRANCHISE_TITLES', 3),
 
   // How often to look for ongoing shows / upcoming titles to refresh. 0 turns it off.
   autoRefreshHours: number('AUTO_REFRESH_HOURS', 6),

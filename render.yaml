@@ -31,3 +31,7 @@ services:
         sync: false
       - key: MAIL_FROM           # e.g. DigShelf <hello@yourdomain.com>, on a domain verified in Resend
         sync: false
+      - key: OPERATOR_NAME       # who runs the site (your name or company), shown in the privacy policy
+        sync: false
+      - key: CONTACT_EMAIL       # a contact email for privacy questions, shown in the privacy policy
+        sync: false

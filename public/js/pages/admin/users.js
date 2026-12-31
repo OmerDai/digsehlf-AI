@@ -4,14 +4,16 @@ import { h, icon, replace } from '../../dom.js';
 import { formatDate, plural } from '../../format.js';
 import { setTitle } from '../../router.js';
 import { busy, confirmDialog, inlineMessage, openModal, toast } from '../../ui.js';
-import { adminHead, field } from './common.js';
+import { adminHead, field, withAdminConfirm } from './common.js';
 
 const day = (iso) => (iso ? formatDate(new Date(iso).toISOString().slice(0, 10)) : '—');
 
 /** A one-time password-reset link for a locked-out member, to pass on to them. */
 async function resetLinkDialog(u) {
   try {
-    const { link } = await api(`/admin/users/${u.id}/reset-link`, { method: 'POST' });
+    const result = await withAdminConfirm((creds) => api(`/admin/users/${u.id}/reset-link`, { method: 'POST', body: creds }));
+    if (!result) return;
+    const { link } = result;
     const box = h('input', { class: 'input', readonly: true, value: link });
     const copy = h('button', { type: 'button', class: 'btn btn--ghost btn--small' }, icon('check'), 'Copy');
     copy.addEventListener('click', async () => {
@@ -67,7 +69,8 @@ export async function adminUsers() {
       });
       if (!ok) return (select.value = u.role);
       try {
-        await api(`/admin/users/${u.id}`, { method: 'PATCH', body: { role } });
+        const done = await withAdminConfirm((creds) => api(`/admin/users/${u.id}`, { method: 'PATCH', body: { role, ...creds } }));
+        if (!done) return (select.value = u.role);
         u.role = role;
         toast(`${u.username} is now ${role === 'admin' ? 'an admin' : 'a member'}`);
       } catch (error) {
@@ -76,6 +79,72 @@ export async function adminUsers() {
       }
     });
     return select;
+  }
+
+  /** Reset link, suspend or lift, delete — in one small dialog, so the table stays narrow. */
+  function manageDialog(u) {
+    const run = (fn) => async (close) => {
+      close(true);
+      try {
+        await fn();
+      } catch (error) {
+        toast(error.message, 'error');
+      }
+    };
+    openModal({
+      title: `Manage ${u.username}`,
+      content: h(
+        'div',
+        { class: 'manage-list' },
+        u.suspended ? h('p', { class: 'muted' }, `Suspended since ${day(u.suspended.at)}${u.suspended.reason ? `: “${u.suspended.reason}”` : ''}.`) : null,
+        h('p', { class: 'muted small' }, u.role === 'admin' ? 'They are an admin: you’ll be asked for your password.' : ''),
+      ),
+      actions: [
+        { label: 'Reset link', className: 'btn--ghost', onClick: run(() => resetLinkDialog(u)) },
+        u.suspended
+          ? { label: 'Lift suspension', className: 'btn--ghost', onClick: run(() => setSuspended(u, false)) }
+          : { label: 'Suspend…', className: 'btn--ghost', onClick: run(() => suspendDialog(u)) },
+        { label: 'Delete…', className: 'btn--danger', onClick: run(() => deleteUser(u)) },
+      ],
+    });
+  }
+
+  async function setSuspended(u, suspended, reason) {
+    const done = await withAdminConfirm((creds) => api(`/admin/users/${u.id}/suspension`, { method: 'PUT', body: { suspended, reason, ...creds } }));
+    if (!done) return;
+    toast(suspended ? `${u.username} is suspended` : `${u.username} can log in again`);
+    await load();
+  }
+
+  function suspendDialog(u) {
+    const reason = h('input', { class: 'input', maxlength: '500', placeholder: 'e.g. Spam reviews' });
+    openModal({
+      title: `Suspend ${u.username}?`,
+      content: h(
+        'div',
+        { class: 'form-fields' },
+        h('p', {}, 'They’re logged out at once and can’t log in. Their profile and reviews are hidden from everyone. Nothing is deleted; you can lift it any time.'),
+        field('Reason (only admins see it)', reason),
+      ),
+      actions: [
+        { label: 'Cancel', className: 'btn--ghost', value: false },
+        { label: 'Suspend', className: 'btn--danger', onClick: (close) => { close(true); setSuspended(u, true, reason.value.trim() || undefined).catch((e) => toast(e.message, 'error')); } },
+      ],
+    });
+  }
+
+  async function deleteUser(u) {
+    const ok = await confirmDialog({
+      title: `Delete ${u.username}?`,
+      message: 'Their account, ratings, reviews, progress and messages are deleted for good. This cannot be undone. (Suspending keeps everything.)',
+      confirmLabel: 'Delete account',
+      danger: true,
+    });
+    if (!ok) return;
+    const done = await withAdminConfirm((creds) => api(`/admin/users/${u.id}`, { method: 'DELETE', body: creds }));
+    if (!done) return;
+    toast(`${u.username} was deleted`);
+    await load();
   }
 
   function draw(users) {
@@ -95,8 +164,8 @@ export async function adminUsers() {
                 users.map((u) =>
                   h(
                     'tr',
-                    {},
-                    h('td', {}, h('a', { href: `/u/${encodeURIComponent(u.username)}`, class: 'table-user' }, h('span', { class: 'avatar avatar--tiny' }, u.username[0].toUpperCase()), u.username), u.isMe ? h('span', { class: 'badge' }, 'You') : null),
+                    { class: u.suspended ? 'is-suspended' : '' },
+                    h('td', {}, h('a', { href: `/u/${encodeURIComponent(u.username)}`, class: 'table-user' }, h('span', { class: 'avatar avatar--tiny' }, u.username[0].toUpperCase()), u.username), u.isMe ? h('span', { class: 'badge' }, 'You') : null, u.suspended ? h('span', { class: 'tag-suspended', title: u.suspended.reason || 'Suspended' }, 'Suspended') : null, u.twoStep ? h('span', { class: 'tag-2fa', title: 'Uses two-step login' }, icon('lock')) : null),
                     h('td', { class: 'muted' }, u.email, u.emailVerified ? h('span', { class: 'mini-ok', title: 'Email confirmed' }, ' ✓') : h('span', { class: 'mini-warn', title: 'Email not confirmed yet' }, ' · not confirmed')),
                     h('td', {}, roleSelect(u)),
                     h('td', {}, day(u.joined)),
@@ -104,38 +173,8 @@ export async function adminUsers() {
                     h('td', { class: 'muted' }, `${plural(u.tracked, 'title')} · ${plural(u.episodes, 'ep', 'eps')} · ${plural(u.reviews, 'review')}`),
                     h(
                       'td',
-                      { class: 'row-actions' },
-                      u.isMe ? null : h('button', { type: 'button', class: 'btn btn--ghost btn--small', onclick: () => resetLinkDialog(u) }, icon('lock'), 'Reset link'),
-                      u.isMe
-                        ? null
-                        : h(
-                            'button',
-                            {
-                              type: 'button',
-                              class: 'btn btn--ghost btn--small btn--danger-text',
-                              onclick: async (e) => {
-                                const button = e.currentTarget;
-                                const ok = await confirmDialog({
-                                  title: `Delete ${u.username}?`,
-                                  message: 'Their account, ratings, reviews, progress and messages are deleted for good. This cannot be undone.',
-                                  confirmLabel: 'Delete account',
-                                  danger: true,
-                                });
-                                if (!ok) return;
-                                busy(button, async () => {
-                                  try {
-                                    await api(`/admin/users/${u.id}`, { method: 'DELETE' });
-                                    toast(`${u.username} was deleted`);
-                                    await load();
-                                  } catch (error) {
-                                    toast(error.message, 'error');
-                                  }
-                                });
-                              },
-                            },
-                            icon('trash'),
-                            'Delete',
-                          ),
+                      { class: 'cell-actions' },
+                      u.isMe ? null : h('div', { class: 'row-actions' }, h('button', { type: 'button', class: 'btn btn--ghost btn--small', onclick: () => manageDialog(u) }, 'Manage…')),
                     ),
                   ),
                 ),

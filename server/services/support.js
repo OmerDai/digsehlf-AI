@@ -1,7 +1,7 @@
 // Support messages: a member writes to the DigShelf team, admins answer.
 import { many, one, run, transaction } from '../db.js';
 import { HttpError, badRequest, notFound } from '../lib/errors.js';
-import { sendMail } from './mailer.js';
+import { emailEnabled, sendMail } from './mailer.js';
 
 const MAX_BODY = 4000;
 
@@ -100,7 +100,7 @@ export async function addMessage(threadId, viewer, body) {
   // A visitor without an account gets the answer by email (they can reply to it).
   let emailed = null;
   if (asAdmin && t.guest_email) {
-    emailed = await sendMail({
+    emailed = !emailEnabled() ? false : await sendMail({
       to: t.guest_email,
       subject: `Re: ${t.subject}`,
       paragraphs: [`Hi${t.guest_name ? ` ${t.guest_name}` : ''},`, text, '— The DigShelf team'],

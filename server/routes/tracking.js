@@ -11,6 +11,22 @@ import * as social from '../services/social.js';
 import * as support from '../services/support.js';
 import * as memberImport from '../services/member-import.js';
 import { reviewBody } from './social.js';
+import { HttpError } from '../lib/errors.js';
+import { emailEnabled } from '../services/mailer.js';
+import { rateLimit } from '../lib/rate-limit.js';
+
+// Anti-spam: counted per member (not per IP), so new networks don't reset it.
+const reviewLimiter = rateLimit({ windowMs: 60 * 60 * 1000, max: 20, key: (req) => `u${req.user?.id}`, message: "You've saved a lot of reviews in the last hour. Take a break and try again later." });
+const messageLimiter = rateLimit({ windowMs: 60 * 60 * 1000, max: 20, key: (req) => `u${req.user?.id}`, message: "You've sent a lot of messages in the last hour. Please wait a little." });
+
+/** Writing for others to read needs a confirmed email, so throwaway accounts can't spam. */
+function requireConfirmedEmail(req, res, next) {
+  // Only while email works: with email off, nobody could confirm (the per-member limit still applies).
+  if (emailEnabled() && !req.user.emailVerified && req.user.role !== 'admin') {
+    throw new HttpError(403, 'Please confirm your email first: click the link we sent you (Settings can send it again).', 'EMAIL_NOT_CONFIRMED');
+  }
+  next();
+}
 
 export const trackingRoutes = Router();
 trackingRoutes.use(requireUser);
@@ -108,7 +124,7 @@ trackingRoutes.get('/profile', async (req, res) => {
 });
 
 // ── Reviews ─────────────────────────────────────────────────────────────
-trackingRoutes.put('/items/:id/review', async (req, res) => {
+trackingRoutes.put('/items/:id/review', requireConfirmedEmail, reviewLimiter, async (req, res) => {
   res.json({ reviews: await social.saveReview(req.user.id, idParam(req.params.id), reviewBody(req.body.body)) });
 });
 
@@ -154,7 +170,7 @@ trackingRoutes.get('/support', async (req, res) => {
   res.json({ threads: await support.listThreads({ userId: req.user.id }) });
 });
 
-trackingRoutes.post('/support', async (req, res) => {
+trackingRoutes.post('/support', messageLimiter, async (req, res) => {
   const threadId = await support.createThread(req.user, req.body);
   res.status(201).json(await support.getThread(threadId, { ...req.user, role: 'user' }));
 });
@@ -163,6 +179,6 @@ trackingRoutes.get('/support/:id', async (req, res) => {
   res.json(await support.getThread(idParam(req.params.id, 'Conversation'), { ...req.user, role: 'user' }));
 });
 
-trackingRoutes.post('/support/:id/messages', async (req, res) => {
+trackingRoutes.post('/support/:id/messages', messageLimiter, async (req, res) => {
   res.json(await support.addMessage(idParam(req.params.id, 'Conversation'), { ...req.user, role: 'user' }, req.body.body));
 });

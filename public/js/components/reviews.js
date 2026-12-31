@@ -135,6 +135,9 @@ export function reviewsSection({ item, getData }) {
     if (community.released === false) return h('p', { class: 'review-hint muted' }, 'Reviews open when it comes out.');
     if (!me?.started) return h('p', { class: 'review-hint muted' }, `Start ${startVerb(item.type)} it to write a review.`);
     if (mine() && !editing) return null;
+    if (state.emailEnabled && !state.user.emailVerified && !isAdmin()) {
+      return h('p', { class: 'review-hint muted' }, 'Confirm your email to write reviews: use the link we sent you, or ', h('a', { href: '/settings' }, 'send it again from Settings'), '.');
+    }
 
     const textarea = h('textarea', {
       class: 'input textarea review-input',

@@ -37,7 +37,13 @@ function parseCookies(header = '') {
   const cookies = {};
   for (const part of header.split(';')) {
     const index = part.indexOf('=');
-    if (index > 0) cookies[part.slice(0, index).trim()] = decodeURIComponent(part.slice(index + 1).trim());
+    if (index <= 0) continue;
+    const raw = part.slice(index + 1).trim();
+    try {
+      cookies[part.slice(0, index).trim()] = decodeURIComponent(raw);
+    } catch {
+      cookies[part.slice(0, index).trim()] = raw; // a malformed cookie is just treated as unknown
+    }
   }
   return cookies;
 }
@@ -83,12 +89,12 @@ export async function loadSession(req, res, next) {
   if (!token) return next();
 
   const row = await one(
-    `SELECT s.token_hash, s.expires_at, u.id, u.username, u.email, u.role, u.email_verified_at
+    `SELECT s.token_hash, s.expires_at, u.id, u.username, u.email, u.role, u.email_verified_at, u.suspended_at
        FROM sessions s JOIN users u ON u.id = s.user_id
       WHERE s.token_hash = $1`,
     [hashToken(token)],
   );
-  if (!row || row.expires_at <= new Date()) {
+  if (!row || row.expires_at <= new Date() || row.suspended_at) {
     req.sessionExpired = true;
     clearSessionCookie(res);
     return next();

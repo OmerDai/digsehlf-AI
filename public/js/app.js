@@ -18,6 +18,7 @@ import { adminFranchiseEditor, adminFranchises } from './pages/admin/franchises.
 import { adminChecks } from './pages/admin/checks.js';
 import { importPage } from './pages/import.js';
 import { adminHistory } from './pages/admin/history.js';
+import { adminLog } from './pages/admin/log.js';
 import { adminShelves } from './pages/admin/shelves.js';
 import { adminUsers } from './pages/admin/users.js';
 import { searchBox } from './components/search-box.js';
@@ -72,6 +73,7 @@ route('/admin/users', adminUsers, { auth: true, admin: true });
 route('/admin/support', adminSupportPage, { auth: true, admin: true });
 route('/admin/support/:id', adminSupportThreadPage, { auth: true, admin: true });
 route('/admin/history', adminHistory, { auth: true, admin: true });
+route('/admin/log', adminLog, { auth: true, admin: true });
 route('/admin/reports', adminReports, { auth: true, admin: true });
 route('/admin/checks', adminChecks, { auth: true, admin: true });
 route('/import', importPage, { auth: true });
@@ -186,6 +188,14 @@ startRouter();
 try {
   const me = await api('/auth/me');
   state.user = me.user;
+  state.emailEnabled = me.emailEnabled !== false;
+  // Franchises appear in the menu only once one has enough titles (admins always see it).
+  api('/site')
+    .then((site) => {
+      if (site.franchises || state.user?.role === 'admin') return;
+      document.querySelectorAll('a[href="/franchises"]').forEach((a) => (a.hidden = true));
+    })
+    .catch(() => {});
   if (me.sessionExpired) showSessionExpired();
 } catch {
   /* the page still works logged out */

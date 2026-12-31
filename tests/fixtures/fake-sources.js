@@ -124,6 +124,7 @@ export function installFakeSources() {
         const id = IMPORT_IMDB[imdb[1]];
         return json({ movie_results: id ? [{ id, ...IMPORT_FILMS[id], poster_path: null }] : [], tv_results: [] });
       }
+      if (p === '/movie/9666') return json({ id: 9666, title: 'Adult Film', adult: true, release_date: '2020-01-01', runtime: 80, overview: '', poster_path: null, credits: { cast: [], crew: [] } });
       const importFilm = p.match(/^\/movie\/(92\d\d)$/);
       if (importFilm && IMPORT_FILMS[importFilm[1]]) {
         return json({ id: Number(importFilm[1]), ...IMPORT_FILMS[importFilm[1]], runtime: 100, overview: '', poster_path: null, credits: { cast: [], crew: [] } });
@@ -209,6 +210,12 @@ export function installFakeSources() {
         content: [{ type: 'text', text: JSON.stringify(draft) }],
         usage: { input_tokens: 10, output_tokens: 10 },
       });
+    }
+    // Resend (email). Addresses at bounce.example fail, like an undeliverable address would.
+    if (url.host === 'api.resend.com' && url.pathname === '/emails') {
+      const body = JSON.parse(options.body ?? '{}');
+      if (body.to?.some((t) => t.endsWith('@bounce.example'))) return json({ message: 'You can only send testing emails to your own email address.' }, 403);
+      return json({ id: 'fake-email-id' });
     }
     if (url.host === 'id.twitch.tv') return json({ access_token: 'fake-token', expires_in: 3600 });
     if (url.host === 'api.igdb.com') {

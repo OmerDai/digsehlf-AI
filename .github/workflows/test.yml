@@ -1,0 +1,38 @@
+# Runs the test suite on every push and pull request, against a throwaway Postgres.
+# Render deploys main on its own; a red ✗ here means "look before you trust that deploy".
+# (To make Render wait for this, turn on "Wait for CI checks" / auto-deploy "After CI checks pass".)
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: digshelf
+          POSTGRES_PASSWORD: digshelf
+          POSTGRES_DB: digshelf_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U digshelf"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+        env:
+          TEST_DATABASE_URL: postgres://digshelf:digshelf@localhost:5432/digshelf_test
+      - name: The frontend bundles
+        run: node -e "import('./server/services/bundle.js').then(async (b) => { if (!(await b.buildBundle('public'))) process.exit(1); })"

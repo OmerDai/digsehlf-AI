@@ -1,6 +1,7 @@
 // /privacy and /terms. Plain language, written from what DigShelf actually does.
 // If the site changes what it collects (e.g. adds ads or analytics), update these pages
 // and the "Last updated" date.
+import { api } from '../api.js';
 import { h } from '../dom.js';
 import { setTitle } from '../router.js';
 
@@ -19,9 +20,26 @@ function page(title, intro, sections) {
 
 const link = (href, text) => h('a', { href }, text);
 
+/** Who runs the site (set on the server as OPERATOR_NAME / CONTACT_EMAIL). */
+async function operator() {
+  const site = await api('/site').catch(() => ({}));
+  const contact = site.contactEmail ? h('a', { href: `mailto:${site.contactEmail}` }, site.contactEmail) : null;
+  return h(
+    'p',
+    {},
+    site.operatorName ? ['DigShelf is run by ', h('b', {}, site.operatorName), ', who is responsible for your data (the "data controller"). '] : 'DigShelf is run by its owner, who is responsible for your data. ',
+    'For anything about your data, write ',
+    contact ? ['to ', contact, ' or '] : '',
+    'through ',
+    link('/contact', 'Contact the team'),
+    '.',
+  );
+}
+
 export async function privacyPage() {
   setTitle('Privacy policy');
   return page('Privacy policy', 'DigShelf is a place to keep track of the movies, TV shows and video games you watch and play. This page explains what we keep about you, why, who else is involved, and what you can do about it.', [
+    ['Who we are', await operator()],
     [
       'What we collect',
       [
@@ -43,10 +61,12 @@ export async function privacyPage() {
     [
       'Who else is involved',
       [
-        'Hosting and database: our web host and database provider store the data above for us.',
-        'Email: an email delivery service sends account emails for us.',
-        'Pictures: posters and photos load straight from TMDB and IGDB, so those services can see your IP address when you view them.',
-        'Nobody else gets your personal data, unless the law requires it.',
+        [h('b', {}, 'Render'), ' (Render Services, Inc., USA) hosts the website and keeps its server logs.'],
+        [h('b', {}, 'Neon'), ' (Neon, Inc., USA) hosts the database that stores your account and everything you track.'],
+        [h('b', {}, 'Resend'), ' (Resend, Inc., USA) sends account emails, when email is turned on.'],
+        [h('b', {}, 'TMDB'), ' (The Movie Database) and ', h('b', {}, 'IGDB'), ' (owned by Twitch / Amazon): posters and photos load straight from them, so they see your IP address when you view one. We send them no personal data.'],
+        'Some of these companies are in the United States; they protect the data under their own data-processing terms (including the EU Standard Contractual Clauses).',
+        'Nobody else gets your personal data, unless the law requires it. We never sell it.',
       ],
     ],
     ['How long we keep it', 'As long as you have an account. When you delete it, your account and everything in it are deleted straight away; backups held by our providers roll over within about 30 days.'],

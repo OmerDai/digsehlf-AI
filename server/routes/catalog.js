@@ -52,7 +52,8 @@ catalogRoutes.get('/genres', async (req, res) => {
 
 catalogRoutes.get('/items/:id', async (req, res) => {
   const itemId = idParam(req.params.id);
-  const detail = await getItemDetail(itemId);
+  // A hidden title is "not found" for everyone but admins.
+  const detail = await getItemDetail(itemId, { includeHidden: req.user?.role === 'admin' });
   const [tracking, franchises, tags] = await Promise.all([getTracking(itemId, req.user?.id ?? null), franchisesOfItem(itemId), itemTags(itemId)]);
   res.json({ ...detail, ...tracking, franchises, tags });
   // Fetch the cast's awards and nationality now, so their pages open complete.

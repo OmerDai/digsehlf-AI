@@ -14,6 +14,11 @@ const MAX_CAST = 20;
 
 export const isConfigured = () => Boolean(config.tmdbToken);
 
+/** DigShelf's catalog is public and family-friendly: TMDB's adult titles are never imported. */
+function refuseAdult(data) {
+  if (data?.adult === true) throw new HttpError(422, "That's an adult title, and DigShelf doesn't add those to its catalog.", 'ADULT_TITLE');
+}
+
 const image = (path, size = 'w500') => (path ? `${IMAGES}/${size}${path}` : null);
 
 async function tmdb(path, params = {}) {
@@ -49,7 +54,7 @@ export async function searchMovies(query, year = null) {
   const params = { query, include_adult: 'false' };
   if (year) params.primary_release_year = String(year);
   const data = await tmdb('/search/movie', params);
-  return (data.results || []).slice(0, 10).map((r) => ({
+  return (data.results || []).filter((r) => !r.adult).slice(0, 10).map((r) => ({
     sourceId: String(r.id),
     title: r.title,
     year: (r.release_date || '').slice(0, 4) || null,
@@ -60,8 +65,8 @@ export async function searchMovies(query, year = null) {
 /** A title by its IMDb id ("tt0133093"), as a movie or a show; null when TMDB doesn't know it. */
 export async function findByImdb(imdbId) {
   const data = await tmdb(`/find/${encodeURIComponent(imdbId)}`, { external_source: 'imdb_id' });
-  const movie = data.movie_results?.[0];
-  const show = data.tv_results?.[0];
+  const movie = data.movie_results?.find((r) => !r.adult);
+  const show = data.tv_results?.find((r) => !r.adult);
   const r = movie ?? show;
   if (!r) return null;
   return {
@@ -76,7 +81,7 @@ export async function findByImdb(imdbId) {
 export async function search(type, query) {
   const kind = type === 'movie' ? 'movie' : 'tv';
   const data = await tmdb(`/search/${kind}`, { query, include_adult: 'false' });
-  return (data.results || []).slice(0, 20).map((r) => ({
+  return (data.results || []).filter((r) => !r.adult).slice(0, 20).map((r) => ({
     sourceId: String(r.id),
     title: r.title ?? r.name,
     year: (r.release_date || r.first_air_date || '').slice(0, 4) || null,
@@ -87,6 +92,7 @@ export async function search(type, query) {
 
 export async function fetchMovie(id) {
   const m = await tmdb(`/movie/${encodeURIComponent(id)}`, { append_to_response: 'credits' });
+  refuseAdult(m);
   const today = new Date().toISOString().slice(0, 10);
   return {
     item: {
@@ -110,8 +116,29 @@ export async function fetchMovie(id) {
   };
 }
 
+/** Typical episode length in minutes. TMDB's episode_run_time is often empty for newer
+ *  shows, so fall back to the episodes themselves, then a rough estimate by genre. */
+export function showEpisodeLength(s, episodes = []) {
+  const listed = s.episode_run_time?.find((n) => n > 0);
+  if (listed) return listed;
+  const lengths = episodes.map((e) => e.runtimeMinutes).filter((n) => n > 0).sort((a, b) => a - b);
+  if (lengths.length) return lengths[Math.floor(lengths.length / 2)]; // the median
+  const aired = s.last_episode_to_air?.runtime || s.next_episode_to_air?.runtime;
+  if (aired > 0) return aired;
+  return estimateByGenre((s.genres || []).map((g) => g.name));
+}
+
+/** A rough length when nothing better is known: half an hour for comedy and animation, else 45. */
+export function estimateByGenre(genres = []) {
+  const g = genres.map((x) => String(x).toLowerCase());
+  if (g.some((x) => /comedy|animation|kids/.test(x)) && !g.some((x) => /drama|crime|mystery/.test(x))) return 25;
+  if (g.some((x) => /documentary|reality|talk|news/.test(x))) return 40;
+  return 45;
+}
+
 export async function fetchShow(id) {
   const s = await tmdb(`/tv/${encodeURIComponent(id)}`, { append_to_response: 'aggregate_credits' });
+  refuseAdult(s);
 
   const seasonNumbers = (s.seasons || []).map((x) => x.season_number).filter((n) => n >= 1); // skip "Specials"
   const seasons = await mapLimit(seasonNumbers, 3, (n) => tmdb(`/tv/${encodeURIComponent(id)}/season/${n}`));
@@ -135,7 +162,7 @@ export async function fetchShow(id) {
       type: 'show',
       title: s.name,
       releaseDate: s.first_air_date || null,
-      runtimeMinutes: s.episode_run_time?.[0] || null,
+      runtimeMinutes: showEpisodeLength(s, episodes),
       description: s.overview || '',
       posterUrl: image(s.poster_path),
       studio: null,

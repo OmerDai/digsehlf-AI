@@ -68,7 +68,7 @@ export async function removeReview(admin, reviewId, { reason } = {}) {
   const why = typeof reason === 'string' ? reason.trim().slice(0, 500) : '';
   return transaction(async (db) => {
     const review = await db.one(
-      'SELECT r.id, r.user_id, r.item_id, r.body, i.title FROM reviews r JOIN items i ON i.id = r.item_id WHERE r.id = $1',
+      'SELECT r.id, r.user_id, r.item_id, r.body, i.title, u.username FROM reviews r JOIN items i ON i.id = r.item_id JOIN users u ON u.id = r.user_id WHERE r.id = $1',
       [reviewId],
     );
     if (!review) throw notFound('That review was already removed.');
@@ -86,7 +86,7 @@ export async function removeReview(admin, reviewId, { reason } = {}) {
         `We removed your review of ${review.title}${why ? ` because: ${why}` : ' because it broke the community rules'}.\n\nYour review was:\n“${quote}”\n\nYour ratings and everything else are untouched. If you think this was a mistake, reply here.`,
       ]);
     }
-    return { itemId: review.item_id };
+    return { itemId: review.item_id, author: review.username, title: review.title };
   });
 }
 

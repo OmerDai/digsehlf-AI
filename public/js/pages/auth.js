@@ -73,12 +73,44 @@ export async function loginPage({ query }) {
       field('Password', h('input', { class: 'input', name: 'password', type: 'password', autocomplete: 'current-password', required: true })),
       h('a', { class: 'auth-forgot', href: '/forgot-password' }, 'Forgot your password?'),
     ],
-    onSubmit: async (form) => {
-      const { user } = await api('/auth/login', { method: 'POST', body: { login: form.get('login'), password: form.get('password') } });
-      signedIn(user, safeNext(query), `Welcome back, ${user.username}!`);
+    onSubmit: async (form, message) => {
+      const result = await api('/auth/login', { method: 'POST', body: { login: form.get('login'), password: form.get('password') } });
+      if (result.twoStep) return askForCode(message.closest('.auth-card'), result.ticket, safeNext(query));
+      signedIn(result.user, safeNext(query), `Welcome back, ${result.user.username}!`);
     },
     footer: ['New here? ', h('a', { href: `/register${next ? `?next=${encodeURIComponent(next)}` : ''}` }, 'Create an account')],
   });
+}
+
+/** Two-step login: the password was right, now the code from the authenticator app. */
+function askForCode(cardEl, ticket, next) {
+  const codeInput = h('input', { class: 'input code-input', name: 'code', inputmode: 'numeric', autocomplete: 'one-time-code', required: true, autofocus: true, maxlength: '11' });
+  const message = h('div', { 'aria-live': 'polite' });
+  const submit = h('button', { type: 'submit', class: 'btn btn--accent btn--block' }, 'Log in');
+  const form = h(
+    'form',
+    { class: 'auth-form', novalidate: true },
+    field('6-digit code', codeInput, 'From your authenticator app. Lost your phone? Type one of your backup codes.'),
+    message,
+    submit,
+  );
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    inlineMessage(message, null);
+    busy(submit, async () => {
+      try {
+        const { user } = await api('/auth/login/code', { method: 'POST', body: { ticket, code: codeInput.value } });
+        signedIn(user, next, `Welcome back, ${user.username}!`);
+      } catch (error) {
+        inlineMessage(message, error.message, 'error');
+        if (error.code === 'BAD_TICKET') setTimeout(() => navigate('/login', { replace: true }), 1500);
+      }
+    });
+  });
+  cardEl.querySelector('h1').textContent = 'One more step';
+  cardEl.querySelector('p.muted')?.replaceChildren('Your account uses two-step login.');
+  cardEl.querySelector('.auth-form').replaceWith(form);
+  codeInput.focus();
 }
 
 export async function registerPage({ query }) {
@@ -92,37 +124,73 @@ export async function registerPage({ query }) {
     submitLabel: 'Sign up',
     fields: [
       field('Username', h('input', { class: 'input', name: 'username', autocomplete: 'username', required: true, maxlength: '24', autofocus: true }), '3–24 letters, numbers or underscores. Shown on your public profile.'),
-      field('Email', h('input', { class: 'input', name: 'email', type: 'email', autocomplete: 'email', required: true }), "We'll send a link to confirm it. Never shown to anyone."),
+      field('Email', h('input', { class: 'input', name: 'email', type: 'email', autocomplete: 'email', required: true }), state.emailEnabled ? "We'll send a link to confirm it. Never shown to anyone." : 'Never shown to anyone.'),
       field('Password', h('input', { class: 'input', name: 'password', type: 'password', autocomplete: 'new-password', required: true, minlength: '8' }), 'At least 8 characters'),
       h(
         'div',
         { class: 'auth-notice' },
         icon('users'),
-        h('p', {}, h('b', {}, 'Your profile is public. '), 'Anyone can see your username and what you watch, play, rate, like and review. Your watchlist and email stay private.'),
+        h('p', {}, h('b', {}, 'Your profile is public. '), 'Anyone can see your username and what you watch, play, rate, like and review. Your watchlist and email stay private. You can make your profile private any time in Settings.'),
       ),
       h('label', { class: 'check-row' }, terms, h('span', {}, 'I agree to the ', h('a', { href: '/terms', target: '_blank' }, 'terms of use'), ' and the ', h('a', { href: '/privacy', target: '_blank' }, 'privacy policy'), '.')),
     ],
     onSubmit: async (form) => {
       if (!terms.checked) throw new Error('Please accept the terms and privacy policy to sign up.');
-      const { user } = await api('/auth/register', {
+      const { user, verificationSent } = await api('/auth/register', {
         method: 'POST',
         body: { username: form.get('username'), email: form.get('email'), password: form.get('password'), acceptTerms: true },
       });
-      signedIn(user, safeNext(query), `Welcome to DigShelf, ${user.username}! Check your email to confirm your address.`);
+      signedIn(user, safeNext(query), verificationSent === null ? `Welcome to DigShelf, ${user.username}!` : `Welcome to DigShelf, ${user.username}! Check your email to confirm your address.`);
+      if (verificationSent === false) {
+        setTimeout(() => toast("We couldn't send the confirmation email just now. You can send it again from Settings.", 'error'), 400);
+      }
     },
     footer: ['Already have an account? ', h('a', { href: `/login${next ? `?next=${encodeURIComponent(next)}` : ''}` }, 'Log in')],
   });
 }
 
+/**
+ * While email is off: the form is greyed out, and the member writes to the team instead —
+ * with the message already written for them. The admin makes a reset link (Admin → Users).
+ */
+function forgotWithoutEmail() {
+  const who = h('input', { class: 'input', name: 'who', autocomplete: 'username', required: true, autofocus: true, maxlength: '80' });
+  const message = h('div', { 'aria-live': 'polite' });
+  const toTeam = h('button', { type: 'button', class: 'btn btn--accent btn--block' }, icon('mail'), 'Ask the team for a new password');
+  toTeam.addEventListener('click', () => {
+    const name = who.value.trim();
+    if (!name) return inlineMessage(message, 'Type your username or email first, so we know which account it is.', 'error');
+    const body = `Hi, I forgot my password and can't log in. My username / email on DigShelf is: ${name}. Please help me set a new one.`;
+    navigate(`/contact?subject=${encodeURIComponent('I forgot my password')}&body=${encodeURIComponent(body)}&name=${encodeURIComponent(name)}`);
+  });
+  return shell('Forgot your password?', null, [
+    h(
+      'div',
+      { class: 'auth-off' },
+      h('div', { class: 'auth-off-note' }, icon('mail'), h('p', {}, h('b', {}, 'Reset by email is temporarily not working. '), 'Send the team a message instead (it’s already written for you) and we’ll help you set a new password.')),
+      h('div', { class: 'auth-form auth-form--disabled', 'aria-disabled': 'true' }, field('Email', h('input', { class: 'input', type: 'email', disabled: true, placeholder: 'Not available right now' })), h('button', { type: 'button', class: 'btn btn--block', disabled: true }, 'Send me a link')),
+      h('div', { class: 'auth-form' }, field('Your username or email', who), message, toTeam),
+    ),
+    h('p', { class: 'auth-footer muted' }, 'Remembered it? ', h('a', { href: '/login' }, 'Log in')),
+  ]);
+}
+
 export async function forgotPasswordPage() {
   setTitle('Forgot password');
+  if (!state.emailEnabled) return forgotWithoutEmail();
   const card = authCard({
     title: 'Forgot your password?',
     subtitle: "Enter your account's email and we'll send you a link to choose a new one.",
     submitLabel: 'Send me a link',
     fields: [field('Email', h('input', { class: 'input', name: 'email', type: 'email', autocomplete: 'email', required: true, autofocus: true }))],
     onSubmit: async (form) => {
-      await api('/auth/forgot-password', { method: 'POST', body: { email: form.get('email') } });
+      try {
+        await api('/auth/forgot-password', { method: 'POST', body: { email: form.get('email') } });
+      } catch (error) {
+        if (error.code !== 'EMAIL_OFF') throw error;
+        state.emailEnabled = false; // turned off since the page loaded
+        return card.replaceWith(forgotWithoutEmail());
+      }
       card.querySelector('.auth-form').replaceWith(
         h(
           'div',
@@ -176,8 +244,9 @@ export async function verifyEmailPage({ query }) {
 }
 
 /** Write to the team without an account. Logged-in members use /support instead. */
-export async function contactPage() {
+export async function contactPage({ query } = {}) {
   setTitle('Contact the team');
+  const preset = (key, max) => (query?.get(key) ?? '').slice(0, max);
   if (state.user) return navigate('/support', { replace: true });
   const honeypot = h('input', { class: 'hp-field', name: 'website', tabindex: '-1', autocomplete: 'off', 'aria-hidden': 'true' });
   const card = authCard({
@@ -185,10 +254,10 @@ export async function contactPage() {
     subtitle: "Can't log in, or have a question? Write to us and we'll answer by email.",
     submitLabel: 'Send',
     fields: [
-      field('Your email', h('input', { class: 'input', name: 'email', type: 'email', autocomplete: 'email', required: true }), 'We reply here.'),
-      field('Your name or username (optional)', h('input', { class: 'input', name: 'name', maxlength: '80', autocomplete: 'nickname' })),
-      field('Subject', h('input', { class: 'input', name: 'subject', maxlength: '120', required: true, placeholder: "e.g. I can't get into my account" })),
-      field('Message', h('textarea', { class: 'input textarea', name: 'body', rows: '5', maxlength: '4000', required: true })),
+      field('Your email', h('input', { class: 'input', name: 'email', type: 'email', autocomplete: 'email', required: true, autofocus: Boolean(query?.get('body')) }), 'We reply here.'),
+      field('Your name or username (optional)', h('input', { class: 'input', name: 'name', maxlength: '80', autocomplete: 'nickname', value: preset('name', 80) })),
+      field('Subject', h('input', { class: 'input', name: 'subject', maxlength: '120', required: true, placeholder: "e.g. I can't get into my account", value: preset('subject', 120) })),
+      field('Message', h('textarea', { class: 'input textarea', name: 'body', rows: '5', maxlength: '4000', required: true }, preset('body', 4000))),
       honeypot,
     ],
     onSubmit: async (form) => {
@@ -198,7 +267,9 @@ export async function contactPage() {
       });
       card.querySelector('.auth-form').replaceWith(h('div', { class: 'auth-done' }, icon('check'), h('p', {}, `Sent! We'll answer at ${form.get('email')}.`)));
     },
-    footer: ['Forgot your password? ', h('a', { href: '/forgot-password' }, 'Reset it yourself'), ' · Have an account? ', h('a', { href: '/login?next=/support' }, 'Log in')],
+    footer: state.emailEnabled
+      ? ['Forgot your password? ', h('a', { href: '/forgot-password' }, 'Reset it yourself'), ' · Have an account? ', h('a', { href: '/login?next=/support' }, 'Log in')]
+      : ['Have an account? ', h('a', { href: '/login?next=/support' }, 'Log in')],
   });
   return card;
 }

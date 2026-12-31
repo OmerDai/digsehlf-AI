@@ -13,6 +13,8 @@ import { odometer } from './odometer.js';
 const HELP_SEEN_KEY = 'digshelf.ratingHelpSeen';
 
 export function showRatingHelp() {
+  localStorage.setItem(HELP_SEEN_KEY, '1');
+  document.querySelectorAll('.rating-help-hint').forEach((el) => el.remove());
   openModal({
     title: 'How rating works',
     className: 'rating-help',
@@ -67,11 +69,13 @@ export function ratingBox({ type, releaseDate, onSave, onClear }) {
     { type: 'button', class: 'icon-btn icon-btn--small', 'aria-label': 'How rating works', title: 'How rating works', onclick: showRatingHelp },
     icon('question'),
   );
+  // Never pops up by itself: newcomers just see a small link they can open when they want.
+  const helpHint = h('button', { type: 'button', class: 'link-btn rating-help-hint', hidden: true, onclick: showRatingHelp }, 'How rating works');
 
   const el = h(
     'section',
     { class: 'rating-box glass', 'aria-label': 'Your rating' },
-    h('div', { class: 'rating-head' }, h('h2', {}, 'Your rating'), helpBtn),
+    h('div', { class: 'rating-head' }, h('h2', {}, 'Your rating'), helpHint, helpBtn),
     h('div', { class: 'rating-score' }, odo.el, label),
     h('div', { class: 'emoji-row' }, emojiButtons),
     slider,
@@ -153,10 +157,7 @@ export function ratingBox({ type, releaseDate, onSave, onClear }) {
     // The first time you're able to rate: explain how it works, once.
     if (enabled && !helpChecked) {
       helpChecked = true;
-      if (!localStorage.getItem(HELP_SEEN_KEY)) {
-        localStorage.setItem(HELP_SEEN_KEY, '1');
-        setTimeout(showRatingHelp, 400);
-      }
+      if (!localStorage.getItem(HELP_SEEN_KEY)) helpHint.hidden = false;
     }
     first = false;
   }

@@ -4,16 +4,57 @@
 // the message (with its link) is printed to the log so you can click it; in production
 // a warning is logged instead, never the link, since a reset link is as good as a password.
 import { config } from '../config.js';
+import { HttpError } from '../lib/errors.js';
 
 const outbox = []; // the last messages, for tests
 
 export const isConfigured = () => Boolean(config.resendApiKey);
 export const sentMail = () => outbox;
 
-/** The site's address for links: SITE_URL, or the address the request came in on. */
+/**
+ * The site's address for links in emails. SITE_URL, else the address Render gives the
+ * service (RENDER_EXTERNAL_URL). Only in development do we fall back to the address the
+ * request came in on: in production that header could be forged to point a reset link
+ * at someone else's site.
+ */
 export function siteUrl(req) {
   if (config.siteUrl) return config.siteUrl;
+  if (process.env.RENDER_EXTERNAL_URL) return process.env.RENDER_EXTERNAL_URL.replace(/\/+$/, '');
+  if (config.isProduction) {
+    console.error('SITE_URL is not set, so DigShelf cannot put links in emails. Set it to the site address (e.g. https://digshelf.com).');
+    throw new HttpError(503, "Email links aren't set up on this site yet. Please contact the team.", 'NO_SITE_URL');
+  }
   return req ? `${req.protocol}://${req.get('host')}` : `http://localhost:${config.port}`;
+}
+
+/** The site's address for page tags and the sitemap (never fails; a wrong host only affects tags). */
+export function publicBaseUrl(req) {
+  if (config.siteUrl) return config.siteUrl;
+  if (process.env.RENDER_EXTERNAL_URL) return process.env.RENDER_EXTERNAL_URL.replace(/\/+$/, '');
+  return req ? `${req.protocol}://${req.get('host')}` : `http://localhost:${config.port}`;
+}
+
+/**
+ * Are email features on for members? Only when real email can reach them: a key, and a
+ * sender on your own domain (Resend's shared test sender reaches only your own inbox).
+ * While off, nobody is asked to confirm an email and password resets go through the team.
+ */
+export function emailEnabled() {
+  if (config.emailFeatures === 'off') return false;
+  return isConfigured() && !/@resend\.dev>?$/i.test(config.mailFrom);
+}
+
+/** For the admin dashboard: can the site send email, and to whom? */
+export function mailStatus() {
+  const from = config.mailFrom;
+  return {
+    configured: isConfigured(),
+    from,
+    // Resend's shared test sender only delivers to the Resend account owner's own address.
+    testSender: /@resend\.dev>?$/i.test(from),
+    enabled: emailEnabled(),
+    siteUrl: config.siteUrl || process.env.RENDER_EXTERNAL_URL || null,
+  };
 }
 
 const escape = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);

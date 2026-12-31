@@ -1370,3 +1370,41 @@ a.chip--tag:hover { border-color: var(--accent); color: var(--text); }
 .admin-warning { display: flex; gap: 12px; align-items: flex-start; padding: 14px 18px; margin-bottom: 18px; border-radius: var(--radius-sm); border-color: rgba(255, 184, 77, 0.45); background: rgba(255, 184, 77, 0.08); color: #ffe0b0; }
 .admin-warning p { margin: 0; }
 .admin-warning .icon { flex: none; color: #ffd28a; margin-top: 2px; }
+
+/* ── Email off: forgot password goes through the team ── */
+.auth-off { display: grid; gap: 16px; margin-top: 18px; text-align: left; }
+.auth-off-note { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border-radius: var(--radius-sm); background: rgba(255, 193, 77, 0.09); border: 1px solid rgba(255, 193, 77, 0.32); font-size: 14px; color: var(--muted); }
+.auth-off-note p { margin: 0; }
+.auth-off-note b { color: var(--text); }
+.auth-off-note .icon { color: #ffc14d; flex: none; margin-top: 2px; }
+.auth-form--disabled { opacity: 0.38; filter: grayscale(1); pointer-events: none; user-select: none; }
+.auth-form--disabled .btn { cursor: not-allowed; }
+
+/* ── Two-step login ── */
+.code-input { font-size: 22px; letter-spacing: 0.3em; text-align: center; font-variant-numeric: tabular-nums; }
+.two-step-setup { display: grid; gap: 14px; justify-items: start; }
+.two-step-setup .steps { margin: 0; padding-left: 20px; color: var(--muted); display: grid; gap: 6px; }
+.two-step-setup .qr { background: #fff; padding: 10px; border-radius: 14px; width: 180px; height: 180px; }
+.two-step-setup code, .backup-codes code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text); background: rgba(255, 255, 255, 0.06); padding: 2px 6px; border-radius: 6px; }
+.backup-codes { list-style: none; margin: 14px 0 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.backup-codes code { display: block; text-align: center; padding: 8px; font-size: 15px; letter-spacing: 0.06em; }
+.settings-card .settings-card { background: none; border: 0; box-shadow: none; padding: 0; margin-top: 12px; backdrop-filter: none; }
+.settings-card .settings-card h2 { font-size: 15px; }
+.switch-row { margin-top: 14px; padding: 12px 14px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: rgba(255, 255, 255, 0.03); }
+.switch-row b { color: var(--text); }
+
+/* ── Admin: suspended members, hidden titles, the admin log ── */
+.tag-suspended, .tag-hidden { display: inline-block; margin-left: 8px; padding: 2px 8px; border-radius: var(--pill); font-size: 11px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; vertical-align: middle; }
+.tag-suspended { background: rgba(255, 107, 122, 0.14); color: var(--danger); border: 1px solid rgba(255, 107, 122, 0.4); }
+.tag-hidden { background: rgba(255, 193, 77, 0.12); color: #ffc14d; border: 1px solid rgba(255, 193, 77, 0.38); }
+.tag-2fa { display: inline-flex; margin-left: 6px; color: var(--accent); vertical-align: middle; }
+.tag-2fa .icon { width: 14px; height: 14px; }
+tr.is-suspended td { opacity: 0.6; }
+.admin-log-table td.when { white-space: nowrap; color: var(--muted); font-size: 13px; }
+.admin-log-table .detail { color: var(--muted); font-size: 13px; }
+.item-admin-flag { display: flex; gap: 10px; align-items: center; padding: 10px 14px; margin-bottom: 14px; border-radius: var(--radius-sm); background: rgba(255, 193, 77, 0.09); border: 1px solid rgba(255, 193, 77, 0.32); color: #ffd98a; font-size: 14px; }
+.profile-private { text-align: center; padding: 48px 20px; color: var(--muted); }
+.profile-private .icon { width: 40px; height: 40px; color: var(--muted); }
+.rating-head .rating-help-hint { margin-left: auto; margin-right: 6px; font-size: 13px; color: var(--accent); }
+.rating-head .rating-help-hint[hidden] { display: none; }
+.two-step-setup > .settings-card { justify-self: stretch; width: 100%; }

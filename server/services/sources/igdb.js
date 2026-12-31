@@ -77,6 +77,10 @@ export async function fetchGame(id) {
     `fields name,summary,first_release_date,url,cover.image_id,involved_companies.developer,involved_companies.company.name,genres.name,themes.name; where id = ${gameId};`,
   );
   if (!game) throw new HttpError(404, 'IGDB has no such title.', 'SOURCE_NOT_FOUND');
+  // IGDB marks sexual content with the "Erotic" theme; those stay out of the public catalog.
+  if ((game.themes || []).some((t) => /erotic/i.test(t.name))) {
+    throw new HttpError(422, "That's an adult title, and DigShelf doesn't add those to its catalog.", 'ADULT_TITLE');
+  }
 
   // How long it takes to beat ("normally" = main story + some extras), in seconds.
   let minutes = null;

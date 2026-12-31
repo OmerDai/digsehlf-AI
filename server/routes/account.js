@@ -4,6 +4,9 @@ import { Router } from 'express';
 import { endSession, requireUser } from '../auth.js';
 import { rateLimit } from '../lib/rate-limit.js';
 import * as accounts from '../services/accounts.js';
+import * as twoStep from '../services/two-step.js';
+import { boolean } from '../lib/validate.js';
+import { run } from '../db.js';
 
 export const accountRoutes = Router();
 accountRoutes.use(requireUser);
@@ -24,8 +27,32 @@ accountRoutes.put('/email', mailLimiter, async (req, res) => {
   res.json(await accounts.accountInfo(req.user.id));
 });
 
+accountRoutes.delete('/email', async (req, res) => {
+  await accounts.cancelEmailChange(req.user.id);
+  res.json(await accounts.accountInfo(req.user.id));
+});
+
 accountRoutes.put('/username', limiter, async (req, res) => {
   await accounts.changeUsername(req.user.id, req.body.username);
+  res.json(await accounts.accountInfo(req.user.id));
+});
+
+// ── Who can see my profile ──
+accountRoutes.put('/privacy', async (req, res) => {
+  await run('UPDATE users SET profile_private = $2 WHERE id = $1', [req.user.id, boolean(req.body.profilePrivate, 'Private profile')]);
+  res.json(await accounts.accountInfo(req.user.id));
+});
+
+// ── Two-step login ──
+accountRoutes.post('/two-step/setup', limiter, async (req, res) => {
+  res.json(await twoStep.startSetup(req.user));
+});
+accountRoutes.post('/two-step', limiter, async (req, res) => {
+  const { backupCodes } = await twoStep.confirmSetup(req.user.id, { password: req.body.password, code: req.body.code });
+  res.json({ ...(await accounts.accountInfo(req.user.id)), backupCodes });
+});
+accountRoutes.delete('/two-step', limiter, async (req, res) => {
+  await twoStep.disable(req.user.id, { password: req.body.password, code: req.body.code });
   res.json(await accounts.accountInfo(req.user.id));
 });
 

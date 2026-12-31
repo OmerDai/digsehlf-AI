@@ -13,6 +13,8 @@ export function text(value, label, { required = false, max = 500 } = {}) {
   const trimmed = value.trim();
   if (required && !trimmed) throw badRequest(`${label} is required.`);
   if (trimmed.length > max) throw badRequest(`${label} is too long (max ${max} characters).`);
+  // Postgres can't store the NUL character, and other control characters are never meant to be there.
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(trimmed)) throw badRequest(`${label} contains characters that aren't allowed.`);
   return trimmed || null;
 }
 
@@ -22,7 +24,9 @@ export function integer(value, label, { required = false, min = -Infinity, max =
     return null;
   }
   const n = typeof value === 'string' ? Number(value.trim()) : value;
-  if (!Number.isInteger(n)) throw badRequest(`${label} must be a whole number.`);
+  if (!Number.isSafeInteger(n)) throw badRequest(`${label} must be a whole number.`);
+  // The database stores 32-bit integers; anything bigger can't be right.
+  if (n > 2147483647 || n < -2147483648) throw badRequest(`${label} is too large.`);
   if (n < min || n > max) throw badRequest(`${label} must be between ${min} and ${max}.`);
   return n;
 }
@@ -32,7 +36,14 @@ export function date(value, label, { required = false } = {}) {
     if (required) throw badRequest(`${label} is required.`);
     return null;
   }
-  const ok = typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(value));
+  // Date.parse accepts 2024-02-31 (it rolls over to March), so check the parts round-trip.
+  const ok =
+    typeof value === 'string' &&
+    /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+    !Number.isNaN(Date.parse(value)) &&
+    new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value &&
+    value >= '1000-01-01' &&
+    value <= '9999-12-31';
   if (!ok) throw badRequest(`${label} must be a date like 2024-05-31.`);
   return value;
 }

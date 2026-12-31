@@ -34,7 +34,7 @@ export async function adminItems({ query }) {
               'a',
               { class: `admin-row glass type-${item.type}`, href: `/admin/items/${item.id}` },
               h('div', { class: 'admin-row-poster' }, posterImage(item.posterUrl, item.title)),
-              h('div', { class: 'admin-row-text' }, h('b', {}, item.title), h('span', { class: 'muted' }, `${year(item.releaseDate) || 'TBA'} · ${TYPE_LABEL[item.type]}`)),
+              h('div', { class: 'admin-row-text' }, h('b', {}, item.title, item.hidden ? h('span', { class: 'tag-hidden' }, 'Hidden') : null), h('span', { class: 'muted' }, `${year(item.releaseDate) || 'TBA'} · ${TYPE_LABEL[item.type]}`)),
               h('span', { class: 'btn btn--ghost btn--small' }, icon('edit'), 'Edit'),
             ),
           )

@@ -7,15 +7,29 @@ import { getTracking } from './tracking.js';
 
 const userJson = (u) => ({ id: u.id, username: u.username, role: u.role });
 
-export async function findUser(username) {
-  const user = await one('SELECT id, username, role, created_at FROM users WHERE lower(username) = lower($1)', [String(username)]);
-  if (!user) throw notFound('User not found.');
+/** viewer: { id, role } or null. Suspended members are "not found" for everyone but admins. */
+export async function findUser(username, viewer = null) {
+  const user = await one('SELECT id, username, role, created_at, suspended_at, profile_private FROM users WHERE lower(username) = lower($1)', [String(username)]);
+  if (!user || (user.suspended_at && viewer?.role !== 'admin')) throw notFound('User not found.');
   return user;
 }
 
+/** A private profile shows its lists only to its owner (and admins). */
+const canSeeLists = (user, viewer) => !user.profile_private || viewer?.id === user.id || viewer?.role === 'admin';
+
 // ── Profiles ────────────────────────────────────────────────────────────
-export async function getProfile(username, viewerId) {
-  const user = await findUser(username);
+export async function getProfile(username, viewer = null) {
+  const viewerId = viewer?.id ?? null;
+  const user = await findUser(username, viewer);
+  if (!canSeeLists(user, viewer)) {
+    return {
+      user: { ...userJson(user), joined: user.created_at.toISOString() },
+      isMe: false,
+      private: true,
+      viewerFollows: Boolean(viewerId && (await one('SELECT 1 FROM follows WHERE follower_id = $1 AND followee_id = $2', [viewerId, user.id]))),
+      viewerBlocks: Boolean(viewerId && (await one('SELECT 1 FROM blocks WHERE blocker_id = $1 AND blocked_id = $2', [viewerId, user.id]))),
+    };
+  }
   const s = await one(
     `SELECT
        (SELECT count(*) FROM user_items ui JOIN items i ON i.id = ui.item_id
@@ -52,6 +66,9 @@ export async function getProfile(username, viewerId) {
   return {
     user: { ...userJson(user), joined: user.created_at.toISOString() },
     isMe,
+    private: false,
+    profilePrivate: user.profile_private, // so the owner sees "only you can see this"
+    suspended: viewer?.role === 'admin' ? Boolean(user.suspended_at) : undefined,
     viewerFollows: s.viewer_follows,
     viewerBlocks: s.viewer_blocks,
     stats: {
@@ -88,8 +105,10 @@ function listShowCards(userId) {
 }
 
 /** One tab of a profile. Cards carry the *profile owner's* status and rating in `me`. */
-export async function getProfileList(username, tab, viewerId) {
-  const user = await findUser(username);
+export async function getProfileList(username, tab, viewer = null) {
+  const viewerId = viewer?.id ?? null;
+  const user = await findUser(username, viewer);
+  if (!canSeeLists(user, viewer)) throw new HttpError(403, `${user.username} keeps their profile private.`, 'PRIVATE_PROFILE');
   const cards = (where, orderBy = 'ui.updated_at DESC NULLS LAST, i.title') => listCards({ userId: user.id, where, orderBy, limit: 200 });
   switch (tab) {
     case 'movies':
@@ -144,6 +163,8 @@ export async function listReviews({ itemId = null, userId = null, viewerId = nul
        FROM reviews r JOIN users u ON u.id = r.user_id
        LEFT JOIN user_items ui ON ui.user_id = r.user_id AND ui.item_id = r.item_id
       WHERE ($1::int IS NULL OR r.item_id = $1) AND ($2::int IS NULL OR r.user_id = $2)
+        AND u.suspended_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM items hi WHERE hi.id = r.item_id AND hi.hidden_at IS NOT NULL)
         AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.blocker_id = $3::int AND b.blocked_id = r.user_id)
       ORDER BY (r.user_id = $3::int) DESC, r.updated_at DESC
       LIMIT $4`,
@@ -198,6 +219,9 @@ export async function getFeed(viewerId, { before = null, limit = 20 } = {}) {
        LEFT JOIN reviews r ON r.id = a.review_id
       WHERE (a.user_id = $1 OR a.user_id IN (SELECT followee_id FROM follows WHERE follower_id = $1))
         AND ($2::int IS NULL OR a.id < $2)
+        AND u.suspended_at IS NULL
+        AND (a.user_id = $1 OR NOT u.profile_private)
+        AND NOT EXISTS (SELECT 1 FROM items hi WHERE hi.id = a.item_id AND hi.hidden_at IS NOT NULL)
         AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.blocker_id = $1 AND b.blocked_id = a.user_id)
       ORDER BY a.id DESC
       LIMIT $3`,
@@ -230,6 +254,7 @@ export async function suggestedUsers(viewerId, limit = 6) {
     `SELECT u.id, u.username, u.role, count(a.id)::int AS activity
        FROM users u LEFT JOIN activities a ON a.user_id = u.id AND a.created_at > now() - interval '60 days'
       WHERE u.id <> $1 AND u.id NOT IN (SELECT followee_id FROM follows WHERE follower_id = $1)
+        AND u.suspended_at IS NULL AND NOT u.profile_private
         AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker_id = $1 AND b.blocked_id = u.id) OR (b.blocker_id = u.id AND b.blocked_id = $1))
       GROUP BY u.id ORDER BY activity DESC, u.created_at DESC LIMIT $2`,
     [viewerId, limit],

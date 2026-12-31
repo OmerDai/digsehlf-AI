@@ -7,7 +7,20 @@ import { config } from './config.js';
 pg.types.setTypeParser(1082, (value) => value);
 pg.types.setTypeParser(20, (value) => Number(value));
 
-export const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 10 });
+export const pool = new pg.Pool({
+  connectionString: config.databaseUrl,
+  max: 10,
+  // Cloud databases (Neon included) close idle connections; recycle ours before they do.
+  idleTimeoutMillis: 30_000,
+  keepAlive: true,
+});
+
+// When the database drops an idle connection, pg reports it here. Without a handler
+// Node treats it as an uncaught error and the whole server stops. The pool already
+// throws the broken connection away and opens a new one on the next query.
+pool.on('error', (error) => {
+  console.warn(`Database connection dropped (${error.code || error.message}); a new one opens on the next query.`);
+});
 
 /** Run a query and return all rows. */
 export async function many(text, params = []) {
@@ -33,20 +46,26 @@ export async function run(text, params = []) {
  */
 export async function transaction(fn) {
   const client = await pool.connect();
+  const onError = (error) => console.warn(`Database connection dropped during a transaction: ${error.message}`);
+  client.on('error', onError);
   const db = {
     many: async (text, params = []) => (await client.query(text, params)).rows,
     one: async (text, params = []) => (await client.query(text, params)).rows[0] ?? null,
     run: async (text, params = []) => (await client.query(text, params)).rowCount,
   };
+  let result;
   try {
     await client.query('BEGIN');
-    const result = await fn(db);
+    result = await fn(db);
     await client.query('COMMIT');
-    return result;
   } catch (error) {
-    await client.query('ROLLBACK');
+    let broken = false;
+    await client.query('ROLLBACK').catch(() => (broken = true));
+    client.removeListener('error', onError);
+    client.release(broken || undefined); // a broken connection is thrown away, not reused
     throw error;
-  } finally {
-    client.release();
   }
+  client.removeListener('error', onError);
+  client.release();
+  return result;
 }

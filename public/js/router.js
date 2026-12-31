@@ -50,8 +50,12 @@ export async function render({ scroll = true } = {}) {
   for (const r of routes) {
     const m = path.match(r.regex);
     if (m) {
-      match = r;
-      r.keys.forEach((key, i) => (params[key] = decodeURIComponent(m[i + 1])));
+      try {
+        r.keys.forEach((key, i) => (params[key] = decodeURIComponent(m[i + 1])));
+        match = r;
+      } catch {
+        params = {}; // a malformed address (e.g. a cut-off "%E0%A4") is simply "not found"
+      }
       break;
     }
   }

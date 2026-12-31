@@ -1,6 +1,7 @@
 // Public reads for the social side: search, profiles, reviews, franchises,
 // page shelves. Writes that need a session are guarded one by one.
 import { Router } from 'express';
+import { rateLimit } from '../lib/rate-limit.js';
 import { requireUser } from '../auth.js';
 import { badRequest } from '../lib/errors.js';
 import { boolean, idParam, text } from '../lib/validate.js';
@@ -24,11 +25,11 @@ socialRoutes.get('/shelves/:page', async (req, res) => {
 });
 
 socialRoutes.get('/franchises', async (req, res) => {
-  res.json({ franchises: await listFranchises() });
+  res.json({ franchises: await listFranchises({ all: req.user?.role === 'admin' }) });
 });
 
 socialRoutes.get('/franchises/:id', async (req, res) => {
-  res.json(await getFranchise(idParam(req.params.id, 'Franchise'), viewer(req)));
+  res.json(await getFranchise(idParam(req.params.id, 'Franchise'), viewer(req), { all: req.user?.role === 'admin' }));
 });
 
 socialRoutes.get('/items/:id/reviews', async (req, res) => {
@@ -36,11 +37,11 @@ socialRoutes.get('/items/:id/reviews', async (req, res) => {
 });
 
 socialRoutes.get('/users/:username', async (req, res) => {
-  res.json(await social.getProfile(username(req.params.username), viewer(req)));
+  res.json(await social.getProfile(username(req.params.username), req.user ?? null));
 });
 
 socialRoutes.get('/users/:username/:tab', async (req, res) => {
-  res.json(await social.getProfileList(username(req.params.username), req.params.tab, viewer(req)));
+  res.json(await social.getProfileList(username(req.params.username), req.params.tab, req.user ?? null));
 });
 
 socialRoutes.put('/users/:username/follow', requireUser, async (req, res) => {
@@ -51,11 +52,13 @@ socialRoutes.put('/users/:username/block', requireUser, async (req, res) => {
   res.json(await moderation.setBlocked(req.user.id, username(req.params.username), boolean(req.body.blocked, 'Blocked')));
 });
 
+const reportLimiter = rateLimit({ windowMs: 60 * 60 * 1000, max: 30, key: (req) => `u${req.user?.id}`, message: 'Too many reports in a short time. Please wait a little.' });
+
 socialRoutes.get('/report-reasons', (req, res) => {
   res.json({ reasons: Object.entries(moderation.REPORT_REASONS).map(([id, label]) => ({ id, label })) });
 });
 
-socialRoutes.post('/reviews/:id/report', requireUser, async (req, res) => {
+socialRoutes.post('/reviews/:id/report', requireUser, reportLimiter, async (req, res) => {
   await moderation.reportReview(req.user.id, idParam(req.params.id, 'Review'), { reason: req.body.reason, note: req.body.note });
   res.status(201).json({ ok: true });
 });
