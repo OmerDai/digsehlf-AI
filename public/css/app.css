@@ -1359,8 +1359,8 @@ a.chip--tag:hover { border-color: var(--accent); color: var(--text); }
 .report-body { margin: 14px 0; padding: 12px 16px; border-left: 3px solid var(--border-strong); background: rgba(0, 0, 0, 0.2); border-radius: 0 var(--radius-sm) var(--radius-sm) 0; white-space: pre-wrap; }
 .report-reasons { margin: 0 0 14px; padding-left: 20px; font-size: 14px; }
 
-.tmdb-credit { display: inline-flex; align-items: center; gap: 10px; }
-.tmdb-logo { height: 14px; width: auto; vertical-align: middle; }
+.footer-inner .tmdb-credit { display: inline-block; margin-right: 8px; text-decoration: none; vertical-align: -2px; }
+.tmdb-logo { display: block; height: 14px; width: auto; }
 
 @media (max-width: 720px) {
   .legal-page { padding: 24px 20px; }

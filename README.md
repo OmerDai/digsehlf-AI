@@ -37,7 +37,7 @@ an email key, the confirmation link is printed in the server's console. To promo
 Also set `SITE_URL` (e.g. `https://digshelf.com`) so links in emails, shared links and the sitemap use your real address.
 
 Keys only ever live on the server. The browser never sees them; it only talks to DigShelf's own `/api`.
-Both sources are credited in the footer and on each item page, as their terms ask.
+Both sources are credited in the footer (with TMDB's official logo, `public/tmdb-logo.svg`) and on each item page, as their terms ask.
 
 ### Tests
 
@@ -72,8 +72,7 @@ restarted and missed one, the next visit starts it (at most once every 10 minute
 ### Before you earn money from the site
 
 - **TMDB:** the free API is for non-commercial use. Ads, subscriptions or paid features need a commercial agreement:
-  ask TMDB through themoviedb.org → Settings → API (or their sales contact). Their terms also ask for their logo with
-  the attribution in the footer.
+  ask TMDB through themoviedb.org → Settings → API (or their sales contact).
 - **IGDB / Twitch:** IGDB's API is free for non-commercial use; commercial use needs a partnership agreement with
   Twitch. Check the current Twitch Developer Agreement and IGDB terms before monetising.
 - **Wikidata** data is CC0 (free for any use).
