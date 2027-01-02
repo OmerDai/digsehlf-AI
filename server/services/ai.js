@@ -130,6 +130,55 @@ async function catalogHints(franchise, ownTitles) {
 
 const line = (t) => `- ${t.title} (${yearOf(t.release_date) || 'year unknown'}, ${t.type})`;
 
+/** One request to Claude with a JSON schema for the answer. Returns the parsed answer. */
+async function askClaude(system, prompt, schema) {
+  let response;
+  try {
+    response = await anthropic().beta.messages.create({
+      model: MODEL,
+      max_tokens: 16000,
+      // If the model declines, the API retries on a fallback model in the same call.
+      betas: ['server-side-fallback-2026-07-01'],
+      fallbacks: 'default',
+      output_config: { effort: 'medium', format: { type: 'json_schema', schema } },
+      system,
+      messages: [{ role: 'user', content: prompt }],
+    });
+  } catch (error) {
+    if (error instanceof Anthropic.AuthenticationError) throw new HttpError(502, 'Anthropic did not accept the API key. Check ANTHROPIC_API_KEY.', 'AI_FAILED');
+    if (error instanceof Anthropic.RateLimitError) throw new HttpError(429, 'The AI helper is busy right now. Try again in a minute.', 'AI_BUSY');
+    if (error instanceof Anthropic.APIError) throw new HttpError(502, `The AI helper failed (${error.status ?? 'no response'}). Try again later.`, 'AI_FAILED');
+    throw error;
+  }
+  if (response.stop_reason === 'refusal') throw new HttpError(502, 'The AI helper declined this request.', 'AI_FAILED');
+  if (response.stop_reason === 'max_tokens') throw new HttpError(502, 'The draft was too long. Add instructions to narrow it down.', 'AI_FAILED');
+  const text = response.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
+  let raw;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    throw new HttpError(502, 'The AI helper sent back something unreadable. Try again.', 'AI_FAILED');
+  }
+  return { raw, model: response.model };
+}
+
+/** A function that links a model-written title to the catalog ({ …, itemId } or itemId null). */
+async function catalogLinker() {
+  const catalog = (await many('SELECT id, title, type, release_date, poster_url FROM items')).map((c) => ({
+    id: c.id,
+    type: c.type,
+    year: yearOf(c.release_date),
+    norm: norm(c.title),
+    main: mainTitle(c.title),
+    card: { id: c.id, title: c.title, type: c.type, releaseDate: c.release_date, posterUrl: c.poster_url },
+  }));
+  return (ref) => {
+    const match = matchTitle(ref, catalog);
+    // `item` is the title as DigShelf has it, so the editor can show it as it will be saved.
+    return { title: String(ref.title).slice(0, 200), year: ref.year || null, type: ref.type, itemId: match?.id ?? null, item: match?.card ?? null };
+  };
+}
+
 /**
  * Ask Claude for a draft. `instructions` is optional free text from the admin
  * ("only the Infinity Saga", "include the Disney+ shows").
@@ -159,43 +208,9 @@ export async function draftFranchise(franchiseId, instructions = '') {
     .filter(Boolean)
     .join('\n\n');
 
-  let response;
-  try {
-    response = await anthropic().beta.messages.create({
-      model: MODEL,
-      max_tokens: 16000,
-      // If the model declines, the API retries on a fallback model in the same call.
-      betas: ['server-side-fallback-2026-07-01'],
-      fallbacks: 'default',
-      output_config: { effort: 'medium', format: { type: 'json_schema', schema: DRAFT_SCHEMA } },
-      system: SYSTEM,
-      messages: [{ role: 'user', content: prompt }],
-    });
-  } catch (error) {
-    if (error instanceof Anthropic.AuthenticationError) throw new HttpError(502, 'Anthropic did not accept the API key. Check ANTHROPIC_API_KEY.', 'AI_FAILED');
-    if (error instanceof Anthropic.RateLimitError) throw new HttpError(429, 'The AI helper is busy right now. Try again in a minute.', 'AI_BUSY');
-    if (error instanceof Anthropic.APIError) throw new HttpError(502, `The AI helper failed (${error.status ?? 'no response'}). Try again later.`, 'AI_FAILED');
-    throw error;
-  }
-  if (response.stop_reason === 'refusal') throw new HttpError(502, 'The AI helper declined this request.', 'AI_FAILED');
-  if (response.stop_reason === 'max_tokens') throw new HttpError(502, 'The draft was too long. Add instructions to narrow it down.', 'AI_FAILED');
-  const text = response.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
-  let raw;
-  try {
-    raw = JSON.parse(text);
-  } catch {
-    throw new HttpError(502, 'The AI helper sent back something unreadable. Try again.', 'AI_FAILED');
-  }
+  const { raw, model } = await askClaude(SYSTEM, prompt, DRAFT_SCHEMA);
 
-  // Link every title to the catalog.
-  const catalog = (await many('SELECT id, title, type, release_date FROM items')).map((c) => ({
-    id: c.id,
-    type: c.type,
-    year: yearOf(c.release_date),
-    norm: norm(c.title),
-    main: mainTitle(c.title),
-  }));
-  const link = (ref) => ({ title: String(ref.title).slice(0, 200), year: ref.year || null, type: ref.type, itemId: matchTitle(ref, catalog)?.id ?? null });
+  const link = await catalogLinker();
   const draft = {
     description: String(raw.description || '').slice(0, 2000),
     tagline: String(raw.tagline || '').slice(0, 160),
@@ -207,7 +222,80 @@ export async function draftFranchise(franchiseId, instructions = '') {
     })),
   };
   await findMissingOnSources([...draft.watchOrder, ...draft.lists.flatMap((l) => l.sections.flatMap((sec) => sec.titles))]);
-  return { draft, model: response.model };
+  return { draft, model };
+}
+
+// ── Fixing one hand-picked list ("Phases and Sagas") ──────────────────────
+const LIST_SCHEMA = {
+  type: 'object',
+  properties: {
+    sections: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: { name: { type: 'string' }, titles: { type: 'array', items: TITLE } },
+        required: ['name', 'titles'],
+        additionalProperties: false,
+      },
+    },
+    note: { type: 'string' },
+  },
+  required: ['sections', 'note'],
+  additionalProperties: false,
+};
+
+const LIST_SYSTEM = `You help the admin of DigShelf, a site where people track the movies, TV shows and video games they watch and play, fix one list on a franchise page.
+A list is a run of sections (like "Phase One") with titles in order; a section name may be empty when the list has no split.
+You get the list as it is now and the admin's request. Reply with the whole list as it should be after the change:
+- sections: every section, in order, each with all its titles in order. Keep what is already right; fix what is wrong; add what is missing. Titles may be movies, TV shows or games.
+- note: one or two plain sentences telling the admin what you changed.
+Unless the admin asks otherwise, list a TV show once (not once per season), where its first season belongs.
+Write every title exactly as it is officially released in English, with its first release year (0 if unknown) and type. When a title appears in the lists you are given, copy its title and year from there.`;
+
+/**
+ * Ask Claude to change one hand-picked list: add missing titles, split it into sections…
+ * Returns { sections: [{ name, titles: [{ title, year, type, itemId, source }] }], note }.
+ * Nothing is saved: the admin sees the result in the list editor first.
+ */
+export async function draftList(listId, instructions = '') {
+  const list = await one(
+    `SELECT l.*, f.name AS franchise_name FROM franchise_lists l JOIN franchises f ON f.id = l.franchise_id WHERE l.id = $1`,
+    [listId],
+  );
+  if (!list) throw notFound('List not found.');
+  const entries = await many(
+    `SELECT li.section, i.title, i.type, i.release_date FROM franchise_list_items li JOIN items i ON i.id = li.item_id
+      WHERE li.list_id = $1 ORDER BY li.position`,
+    [listId],
+  );
+  const own = await many(
+    `SELECT i.title, i.type, i.release_date FROM franchise_items fi JOIN items i ON i.id = fi.item_id
+      WHERE fi.franchise_id = $1 ORDER BY fi.position`,
+    [list.franchise_id],
+  );
+  let current = '';
+  let lastSection = null;
+  for (const e of entries) {
+    if (e.section !== lastSection) current += `\n[Section: ${e.section || '(no name)'}]\n`;
+    lastSection = e.section;
+    current += `${line(e)}\n`;
+  }
+  const prompt = [
+    `Franchise: ${list.franchise_name}`,
+    `List: ${list.name}${list.description ? ` (${list.description})` : ''}`,
+    entries.length ? `The list now:${current}` : 'The list is empty now.',
+    own.length ? `The franchise's watch order (for reference):\n${own.map(line).join('\n')}` : null,
+    `The admin's request: ${instructions || (entries.length ? 'Check the list: add the titles that are missing and fix anything in the wrong place.' : `Fill this list so it matches its name.`)}`,
+    'Change only this list. Do not describe the franchise.',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  const { raw } = await askClaude(LIST_SYSTEM, prompt, LIST_SCHEMA);
+  const link = await catalogLinker();
+  const sections = (raw.sections || []).slice(0, 40).map((sec) => ({ name: String(sec.name || '').slice(0, 80), titles: (sec.titles || []).slice(0, 200).map(link) }));
+  await findMissingOnSources(sections.flatMap((sec) => sec.titles));
+  return { sections, note: String(raw.note || '').slice(0, 500) };
 }
 
 /**

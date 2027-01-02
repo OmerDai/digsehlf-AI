@@ -379,9 +379,28 @@ adminRoutes.patch('/franchise-lists/:listId', async (req, res) => {
   res.json({ ok: true });
 });
 
+// Entries are { itemId, section }, or { type, sourceId, section } for a title to import first
+// (suggested by the AI helper).
 adminRoutes.put('/franchise-lists/:listId/items', async (req, res) => {
-  const franchiseId = await franchises.setListItems(idParam(req.params.listId, 'List'), req.body.entries);
-  res.json(await franchises.getFranchise(franchiseId, null));
+  const listId = idParam(req.params.listId, 'List');
+  let entries = req.body.entries;
+  let imported = [];
+  let failed = [];
+  if (Array.isArray(entries) && entries.some((e) => e && typeof e === 'object' && !e.itemId)) {
+    await franchises.checkManualList(listId); // before importing anything
+    ({ draft: { lists: [{ entries }] }, imported, failed } = await importDraftTitles({ lists: [{ entries }] }));
+    await logDraftImports(req, imported);
+  }
+  const franchiseId = await franchises.setListItems(listId, entries);
+  res.json({ ...(await franchises.getFranchise(franchiseId, null)), imported, failed });
+});
+
+// The AI helper changes one hand-picked list; the admin sees the result in the editor before saving.
+adminRoutes.post('/franchise-lists/:listId/ai-draft', async (req, res) => {
+  const listId = idParam(req.params.listId, 'List');
+  await franchises.checkManualList(listId);
+  const instructions = text(req.body.instructions, 'Instructions', { max: 1000 }) ?? '';
+  res.json(await ai.draftList(listId, instructions));
 });
 
 adminRoutes.delete('/franchise-lists/:listId', async (req, res) => {
@@ -466,12 +485,16 @@ async function importDraftTitles(body) {
   return { draft: out, imported, failed };
 }
 
+async function logDraftImports(req, imported) {
+  for (const t of imported) await logImport({ adminId: req.user.id, action: 'import', itemId: t.itemId, itemType: t.type, title: t.title, details: { source: sourceFor(t.type), via: 'franchise AI helper' } });
+}
+
 adminRoutes.post('/franchises/:id/apply', async (req, res) => {
   const id = idParam(req.params.id, 'Franchise');
   await franchises.getFranchise(id, null); // 404 before importing anything
   const { draft, imported, failed } = await importDraftTitles(req.body);
   await franchises.applyDraft(id, draft);
-  for (const t of imported) await logImport({ adminId: req.user.id, action: 'import', itemId: t.itemId, itemType: t.type, title: t.title, details: { source: sourceFor(t.type), via: 'franchise draft' } });
+  await logDraftImports(req, imported);
   res.json({ ...(await franchises.getFranchise(id, null)), imported, failed });
 });
 

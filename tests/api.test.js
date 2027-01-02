@@ -807,6 +807,52 @@ describe('franchises, tags and shelves', () => {
     assert.deepEqual(r.data.imported, []);
     assert.deepEqual(r.data.items.map((i) => i.id), [quietRelay]);
   });
+
+  test('the AI helper fixes one hand-picked list; new titles are imported when it is saved', async () => {
+    let r = await admin('POST', '/admin/franchises', { name: 'Signal Saga' });
+    const id = r.data.franchiseId;
+    r = await admin('POST', `/admin/franchises/${id}/lists`, { name: 'Phases and Sagas', kind: 'manual' });
+    const listId = r.data.listId;
+    await admin('PUT', `/admin/franchise-lists/${listId}/items`, { entries: [{ itemId: ids.movie, section: '' }] });
+    assert.equal((await alice('POST', `/admin/franchise-lists/${listId}/ai-draft`, {})).status, 403);
+    const release = r.data.lists.find((l) => l.kind === 'release');
+    assert.equal((await admin('POST', `/admin/franchise-lists/${release.id}/ai-draft`, {})).status, 400, 'automatic lists have no hand-picked order');
+
+    r = await admin('POST', `/admin/franchise-lists/${listId}/ai-draft`, { instructions: 'Split it into phases.' });
+    assert.equal(r.status, 200);
+    const prompt = aiRequests.at(-1).messages[0].content;
+    assert.match(prompt, /Phases and Sagas/);
+    assert.match(prompt, /The Long Orbit \(2021, movie\)/, 'the AI sees the list as it is');
+    assert.match(prompt, /Split it into phases\./);
+    assert.equal(r.data.note, 'Split it into phases and added the missing show.');
+    const [one, two] = r.data.sections;
+    assert.deepEqual([one.name, two.name], ['Phase One', 'Phase Two']);
+    assert.deepEqual(one.titles.map((t) => t.itemId), [ids.movie, ids.show], 'a show named by season is the one show');
+    assert.equal(one.titles[1].item.title, 'Harbor Lights', 'the editor shows the title as DigShelf has it');
+    assert.deepEqual(two.titles[0].source, { type: 'show', sourceId: '7404', title: 'Signal Lost', year: 2019 });
+    assert.equal(two.titles[1].source, null, 'not found anywhere');
+    // Nothing changed yet.
+    assert.equal((await admin('GET', `/franchises/${id}`)).data.lists.find((l) => l.id === listId).entries.length, 1);
+
+    // Saving what the editor shows imports the new title in its place.
+    r = await admin('PUT', `/admin/franchise-lists/${listId}/items`, {
+      entries: [
+        { itemId: ids.movie, section: 'Phase One' },
+        { itemId: ids.show, section: 'Phase One' },
+        { ...two.titles[0].source, section: 'Phase Two' },
+      ],
+    });
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.data.imported.map((t) => t.title), ['Signal Lost']);
+    const signalLost = r.data.imported[0].itemId;
+    assert.deepEqual(r.data.lists.find((l) => l.id === listId).entries, [
+      { itemId: ids.movie, section: 'Phase One' },
+      { itemId: ids.show, section: 'Phase One' },
+      { itemId: signalLost, section: 'Phase Two' },
+    ]);
+    assert.ok(r.data.extraItems.some((i) => i.id === signalLost), 'its card comes along');
+    assert.equal((await admin('PUT', `/admin/franchise-lists/${listId}/items`, { entries: 'nope' })).status, 400);
+  });
 });
 
 describe('admin: users, support and history', () => {

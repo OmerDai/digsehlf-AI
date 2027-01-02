@@ -99,6 +99,7 @@ const IMPORT_IMDB = { tt0000921: 9201 };
 const IMPORT_SHOWS = {
   'Night Signal': [{ id: 7202, name: 'Night Signal', first_air_date: '2018-04-04', poster_path: null }],
   'Quiet Relay': [{ id: 7303, name: 'Quiet Relay', first_air_date: '2018-04-04', poster_path: null }],
+  'Signal Lost': [{ id: 7404, name: 'Signal Lost', first_air_date: '2019-02-02', poster_path: null }],
 };
 const IMPORT_SEARCH = {
   'Paper Moons': [9201],
@@ -160,6 +161,8 @@ export function installFakeSources() {
       // A second show, only on TMDB (the franchise AI test imports it).
       if (p === '/tv/7303') return json({ id: 7303, name: 'Quiet Relay', first_air_date: '2018-04-04', episode_run_time: [50], overview: 'Radio static.', poster_path: null, status: 'Ended', genres: [], created_by: [], seasons: [{ season_number: 1 }], aggregate_credits: { cast: [], crew: [] } });
       if (p === '/tv/7303/season/1') return json(season(1, 3));
+      if (p === '/tv/7404') return json({ id: 7404, name: 'Signal Lost', first_air_date: '2019-02-02', episode_run_time: [40], overview: 'Static.', poster_path: null, status: 'Ended', genres: [], created_by: [], seasons: [{ season_number: 1 }], aggregate_credits: { cast: [], crew: [] } });
+      if (p === '/tv/7404/season/1') return json(season(1, 2));
       if (p === '/tv/7001/season/1') return json(season(1, 4));
       if (p === '/tv/7001/season/2') return json(season(2, showEpisodesInSeason2));
       const person = p.match(/^\/person\/(\d+)$/);
@@ -190,7 +193,19 @@ export function installFakeSources() {
       return json({ entities: {} });
     }
     if (url.host === 'api.anthropic.com' && url.pathname === '/v1/messages') {
-      aiRequests.push(JSON.parse(options.body));
+      const request = JSON.parse(options.body);
+      aiRequests.push(request);
+      // Fixing one list: the answer is that list's sections.
+      if (request.output_config.format.schema.properties.sections) {
+        const list = {
+          note: 'Split it into phases and added the missing show.',
+          sections: [
+            { name: 'Phase One', titles: [{ title: 'The Long Orbit', year: 2021, type: 'movie' }, { title: 'Harbor Lights (Season 1)', year: 2022, type: 'show' }] },
+            { name: 'Phase Two', titles: [{ title: 'Signal Lost', year: 2019, type: 'show' }, { title: 'Nowhere At All', year: 2030, type: 'movie' }] },
+          ],
+        };
+        return json({ id: 'msg_test', type: 'message', role: 'assistant', model: 'claude-opus-5-5', stop_reason: 'end_turn', stop_sequence: null, content: [{ type: 'text', text: JSON.stringify(list) }], usage: { input_tokens: 10, output_tokens: 10 } });
+      }
       const freshYear = new Date(Date.now() - 5 * 86_400_000).getUTCFullYear();
       const draft = {
         description: 'A saga about very long orbits.',

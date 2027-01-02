@@ -345,6 +345,13 @@ async function writeEntries(db, listId, entries) {
 }
 
 /** Replace the titles of a manual list: [{ itemId, section }] in order. */
+/** 404 for a missing list, 400 for an automatic one (their order isn't hand-picked). */
+export async function checkManualList(listId) {
+  const list = await listOf(listId);
+  if (list.kind !== 'manual') throw badRequest('This list is automatic; its order comes from release dates or ratings.');
+  return list;
+}
+
 export async function setListItems(listId, entries) {
   const list = await listOf(listId);
   if (list.kind !== 'manual') throw badRequest('This list is automatic; its order comes from release dates or ratings.');

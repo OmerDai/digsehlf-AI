@@ -67,8 +67,13 @@ function catalogSearch(onPick, isAdded) {
 /**
  * Edit a hand-picked list in a popup. The list is a run of rows: section
  * headings ("Phase One") and titles; each title belongs to the heading above it.
+ * The AI helper can rewrite the rows ("add the missing titles", "split it into
+ * phases"); nothing is saved until the admin clicks Save.
+ *
+ * Row kinds: { heading } · { item } (in DigShelf) · { source, title, year, type }
+ * (found on TMDB/IGDB, imported on save) · { missing, title, year, type } (skipped).
  */
-function editManualList(list, cards) {
+function editManualList(list, cards, { aiEnabled = false, askNow = null } = {}) {
   let rows = [];
   let lastSection = null;
   for (const e of list.entries) {
@@ -89,6 +94,11 @@ function editManualList(list, cards) {
     [rows[i], rows[j]] = [rows[j], rows[i]];
     draw();
   };
+  const addHeadingAt = (index) => {
+    rows.splice(index, 0, { heading: '' });
+    draw();
+    rowsEl.children[index]?.querySelector('input')?.focus();
+  };
   function draw() {
     let n = 0;
     replace(
@@ -98,6 +108,9 @@ function editManualList(list, cards) {
             const controls = h(
               'span',
               { class: 'shelf-edit-actions' },
+              'heading' in row
+                ? null
+                : h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Add a section heading above this title', title: 'Add a section heading above', onclick: () => addHeadingAt(i) }, icon('layers')),
               h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Move up', disabled: i === 0, onclick: () => move(i, -1) }, icon('up')),
               h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Move down', disabled: i === rows.length - 1, onclick: () => move(i, 1) }, icon('down')),
               h('button', { type: 'button', class: 'icon-btn icon-btn--danger', 'aria-label': 'Remove', onclick: () => ((rows = rows.filter((r) => r !== row)), draw()) }, icon('x')),
@@ -107,24 +120,97 @@ function editManualList(list, cards) {
               input.addEventListener('input', () => (row.heading = input.value));
               return h('li', { class: 'list-heading-row' }, icon('layers'), input, controls);
             }
-            n += 1;
-            return h('li', { class: `franchise-edit-row glass type-${row.item.type}` }, h('span', { class: 'shelf-edit-pos' }, String(n)), itemLine(row.item), controls);
+            if (row.item) {
+              n += 1;
+              return h('li', { class: `franchise-edit-row glass type-${row.item.type}` }, h('span', { class: 'shelf-edit-pos' }, String(n)), itemLine(row.item), controls);
+            }
+            // A title the AI suggested that isn't in DigShelf yet.
+            const label = h('span', { class: 'franchise-edit-text' }, h('b', {}, row.title), h('span', { class: 'muted' }, `${row.year || '?'} · ${TYPE_LABEL[row.type]}`));
+            if (row.source) {
+              n += 1;
+              return h(
+                'li',
+                { class: `franchise-edit-row glass type-${row.type}` },
+                h('span', { class: 'shelf-edit-pos' }, String(n)),
+                h('span', { class: 'mini-poster' }),
+                label,
+                h('span', { class: 'draft-new' }, icon('download'), 'Imported when you save'),
+                controls,
+              );
+            }
+            return h('li', { class: 'franchise-edit-row glass is-missing' }, h('span', { class: 'shelf-edit-pos' }, '–'), h('span', { class: 'mini-poster' }), label, h('span', { class: 'draft-missing' }, 'Not found — skipped'), controls);
           })
-        : h('li', { class: 'muted shelf-empty' }, 'Empty — add a section heading or search for titles below.'),
+        : h('li', { class: 'muted shelf-empty' }, 'Empty — add a section heading, search for titles below, or ask the AI.'),
     );
   }
   draw();
 
-  const addHeading = h('button', { type: 'button', class: 'btn btn--ghost btn--small' }, icon('plus'), 'Add section heading');
-  addHeading.addEventListener('click', () => {
-    rows.push({ heading: '' });
-    draw();
-    rowsEl.querySelector('li:last-child input')?.focus();
-  });
+  const addHeading = h('button', { type: 'button', class: 'btn btn--ghost btn--small' }, icon('plus'), 'Add section heading at the end');
+  addHeading.addEventListener('click', () => addHeadingAt(rows.length));
   const search = catalogSearch(
     (item) => (rows.push({ item }), draw()),
     (item) => rows.some((r) => r.item?.id === item.id),
   );
+
+  // ── Ask the AI to change the list ──
+  const aiBox = (() => {
+    if (!aiEnabled) return null;
+    const instructions = h('textarea', {
+      class: 'input textarea',
+      rows: '2',
+      maxlength: '1000',
+      placeholder: 'e.g. “Add the titles that are missing” or “Split each saga into its phases”. Leave empty to just check the list.',
+      'aria-label': 'What should the AI change?',
+    });
+    const note = h('div', { class: 'form-message' });
+    const ask = h('button', { type: 'button', class: 'btn btn--ghost btn--small' }, icon('star'), 'Ask AI');
+    ask.addEventListener('click', () =>
+      busy(ask, async () => {
+        ask.lastChild.textContent = 'Thinking… (up to a minute)';
+        try {
+          const draft = await api(`/admin/franchise-lists/${list.id}/ai-draft`, { method: 'POST', body: { instructions: instructions.value } });
+          const next = [];
+          draft.sections.forEach((section, i) => {
+            if (section.name || i > 0) next.push({ heading: section.name });
+            for (const t of section.titles) {
+              if (t.itemId) {
+                const item = cards.get(t.itemId) ?? t.item;
+                if (!next.some((r) => r.item?.id === item.id)) next.push({ item });
+              } else if (t.source) {
+                if (!next.some((r) => r.source?.sourceId === t.source.sourceId && r.source.type === t.source.type)) next.push({ source: t.source, title: t.source.title, year: t.source.year, type: t.type });
+              } else next.push({ missing: true, title: t.title, year: t.year, type: t.type });
+            }
+          });
+          rows = next;
+          draw();
+          const toImport = rows.filter((r) => r.source).length;
+          const missing = rows.filter((r) => r.missing).length;
+          inlineMessage(
+            note,
+            [
+              draft.note,
+              toImport ? `${plural(toImport, 'title')} will be imported when you save.` : '',
+              missing ? `${plural(missing, 'title')} couldn’t be found and will be skipped.` : '',
+              'Check the list, then Save — or Cancel to keep the old one.',
+            ]
+              .filter(Boolean)
+              .join(' '),
+            'info',
+          );
+          ask.lastChild.textContent = 'Ask AI again';
+        } catch (error) {
+          ask.lastChild.textContent = 'Ask AI';
+          inlineMessage(note, error.message);
+        }
+      }),
+    );
+    // A list made "with AI" from the Add-list form: ask straight away.
+    if (askNow != null) {
+      instructions.value = askNow;
+      queueMicrotask(() => ask.click());
+    }
+    return h('div', { class: 'list-ai glass' }, h('b', {}, askNow != null ? 'Made with AI' : 'Fix it with AI'), instructions, h('div', { class: 'form-actions form-actions--start' }, ask), note);
+  })();
 
   const modal = openModal({
     title: `Edit “${list.name}”`,
@@ -133,6 +219,7 @@ function editManualList(list, cards) {
       'div',
       { class: 'form-fields' },
       h('div', { class: 'field-row' }, field('Name', name), field('Description', description)),
+      aiBox,
       rowsEl,
       h('div', { class: 'form-actions form-actions--start' }, addHeading),
       search,
@@ -148,12 +235,16 @@ function editManualList(list, cards) {
           const entries = [];
           for (const row of rows) {
             if ('heading' in row) section = row.heading.trim();
-            else entries.push({ itemId: row.item.id, section });
+            else if (row.item) entries.push({ itemId: row.item.id, section });
+            else if (row.source) entries.push({ type: row.source.type, sourceId: row.source.sourceId, title: row.source.title, section });
           }
+          const toImport = entries.filter((e) => !e.itemId).length;
+          if (toImport) inlineMessage(message, `Importing ${plural(toImport, 'new title')}… this can take a minute.`, 'info');
           try {
             await api(`/admin/franchise-lists/${list.id}`, { method: 'PATCH', body: { name: name.value, description: description.value } });
-            await api(`/admin/franchise-lists/${list.id}/items`, { method: 'PUT', body: { entries } });
-            toast('List saved');
+            const result = await api(`/admin/franchise-lists/${list.id}/items`, { method: 'PUT', body: { entries } });
+            const failed = result.failed?.length ? ` ${plural(result.failed.length, 'title')} could not be imported (${result.failed.map((f) => f.title).join(', ')}).` : '';
+            toast(`List saved${result.imported?.length ? `: ${plural(result.imported.length, 'new title')} imported` : ''}.${failed}`);
             close(true);
             render({ scroll: false });
           } catch (error) {
@@ -197,6 +288,9 @@ export function listsSection(data) {
   const { franchise } = data;
   const cards = new Map([...data.items, ...(data.extraItems || [])].map((i) => [i.id, i]));
   const lists = data.lists;
+  // Whether the AI helper is set up (the list editor offers "Fix it with AI" only then).
+  const tools = api('/admin/franchise-tools').catch(() => ({ ai: false }));
+  const edit = async (list, listCards = cards, askNow = null) => editManualList(list, listCards, { aiEnabled: (await tools).ai, askNow });
 
   const reorder = async (i, by) => {
     const ids = lists.map((l) => l.id);
@@ -235,7 +329,7 @@ export function listsSection(data) {
         'span',
         { class: 'shelf-edit-actions' },
         list.kind === 'manual'
-          ? h('button', { type: 'button', class: 'btn btn--ghost btn--small', onclick: () => editManualList(list, cards) }, icon('edit'), 'Edit titles')
+          ? h('button', { type: 'button', class: 'btn btn--ghost btn--small', onclick: () => edit(list) }, icon('edit'), 'Edit titles')
           : null,
         h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Rename ${list.name}`, onclick: () => renameList(list) }, icon('tag')),
         h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Move ${list.name} earlier`, disabled: i === 0, onclick: () => reorder(i, -1) }, icon('up')),
@@ -251,13 +345,22 @@ export function listsSection(data) {
     'select',
     { class: 'select' },
     h('option', { value: 'manual' }, 'Hand-picked (with sections)'),
+    h('option', { value: 'ai' }, 'Made with AI (only this list)'),
     h('option', { value: 'release' }, 'Automatic: release order'),
     h('option', { value: 'rating' }, 'Automatic: top rated'),
   );
   const add = h('button', { type: 'submit', class: 'btn btn--accent' }, icon('plus'), 'Add list');
   const message = h('div', { class: 'form-message' });
+  // For "Made with AI": what the list should hold (defaults to its name).
+  const aiAsk = h('input', { class: 'input', maxlength: '1000', placeholder: 'e.g. “Only the movies, in release order” — the list name is enough if it says it' });
+  const aiField = field('What should the AI put in it?', aiAsk);
+  aiField.hidden = true;
   kind.addEventListener('change', () => {
-    if (!name.value.trim() || ['Release order', 'Top rated'].includes(name.value)) name.value = { release: 'Release order', rating: 'Top rated', manual: '' }[kind.value];
+    if (!name.value.trim() || ['Release order', 'Top rated'].includes(name.value)) name.value = { release: 'Release order', rating: 'Top rated', manual: '', ai: '' }[kind.value];
+    aiField.hidden = kind.value !== 'ai';
+  });
+  tools.then((t) => {
+    if (!t.ai) kind.querySelector('option[value=ai]').remove();
   });
 
   return h(
@@ -279,11 +382,13 @@ export function listsSection(data) {
           e.preventDefault();
           busy(add, async () => {
             try {
-              const r = await api(`/admin/franchises/${franchise.id}/lists`, { method: 'POST', body: { name: name.value, kind: kind.value } });
-              toast('List added');
-              if (kind.value === 'manual') {
+              const withAi = kind.value === 'ai';
+              const r = await api(`/admin/franchises/${franchise.id}/lists`, { method: 'POST', body: { name: name.value, kind: withAi ? 'manual' : kind.value } });
+              toast(withAi ? 'List added — the AI is filling it in' : 'List added');
+              if (kind.value === 'manual' || withAi) {
                 const created = r.lists.find((l) => l.id === r.listId);
-                if (created) editManualList(created, new Map([...r.items, ...(r.extraItems || [])].map((i) => [i.id, i])));
+                const askNow = withAi ? aiAsk.value.trim() || `Fill this list: ${created?.name ?? name.value}.` : null;
+                if (created) edit(created, new Map([...r.items, ...(r.extraItems || [])].map((i) => [i.id, i])), askNow);
               }
               render({ scroll: false });
             } catch (error) {
@@ -293,6 +398,7 @@ export function listsSection(data) {
         },
       },
       h('div', { class: 'field-row field-row--end' }, field('New list', name), field('Kind', kind), h('div', { class: 'field' }, add)),
+      aiField,
       message,
     ),
   );
