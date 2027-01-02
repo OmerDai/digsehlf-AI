@@ -363,11 +363,13 @@ function collectionDialog(franchise) {
 function draftTitle(t) {
   return h(
     'li',
-    { class: `draft-title${t.itemId ? '' : ' is-missing'}` },
+    { class: `draft-title${t.itemId || t.source ? '' : ' is-missing'}` },
     h('span', {}, t.title, h('span', { class: 'muted' }, ` · ${t.year || '?'} · ${TYPE_LABEL[t.type]}`)),
     t.itemId
       ? h('span', { class: 'draft-ok', title: 'In DigShelf' }, icon('check'))
-      : h('a', { class: 'draft-missing', href: `/admin/import?type=${t.type}&q=${encodeURIComponent(t.title)}`, target: '_blank', rel: 'noopener' }, 'Not in DigShelf — import'),
+      : t.source
+        ? h('span', { class: 'draft-new', title: `Found: ${t.source.title}${t.source.year ? ` (${t.source.year})` : ''}` }, icon('download'), 'Imported when you apply')
+        : h('a', { class: 'draft-missing', href: `/admin/import?type=${t.type}&q=${encodeURIComponent(t.title)}`, target: '_blank', rel: 'noopener' }, 'Not found — import by hand'),
   );
 }
 
@@ -381,10 +383,14 @@ function reviewDraft(franchise, draft, body, close) {
   const descBox = check('Use the description', !franchise.description);
   const tagBox = check('Use the tagline', !franchise.tagline);
   const orderBox = check('Use the watch order');
-  const matched = draft.watchOrder.filter((t) => t.itemId);
+  // What Apply sends for a title: its id, or where to import it from.
+  const ref = (t) => (t.itemId ? { itemId: t.itemId } : t.source ? { type: t.source.type, sourceId: t.source.sourceId, title: t.source.title } : null);
+  const matched = draft.watchOrder.filter(ref);
+  const all = [...draft.watchOrder, ...draft.lists.flatMap((l) => l.sections.flatMap((s) => s.titles))];
+  const toImport = new Set(all.filter((t) => !t.itemId && t.source).map((t) => `${t.source.type}:${t.source.sourceId}`)).size;
   const listBoxes = draft.lists.map((l) => check(`Add the list ${l.name}`));
   const message = h('div', { class: 'form-message' });
-  const missing = new Set([...draft.watchOrder, ...draft.lists.flatMap((l) => l.sections.flatMap((s) => s.titles))].filter((t) => !t.itemId).map((t) => `${t.type}:${t.title}`)).size;
+  const missing = new Set(all.filter((t) => !t.itemId && !t.source).map((t) => `${t.type}:${t.title}`)).size;
 
   const apply = h('button', { type: 'button', class: 'btn btn--accent' }, icon('check'), 'Apply selected');
   apply.addEventListener('click', () =>
@@ -392,13 +398,15 @@ function reviewDraft(franchise, draft, body, close) {
       const payload = {};
       if (descBox.checked) payload.description = draft.description;
       if (tagBox.checked) payload.tagline = draft.tagline;
-      if (orderBox.checked && matched.length) payload.watchOrder = matched.map((t) => t.itemId);
+      if (orderBox.checked && matched.length) payload.watchOrder = matched.map(ref);
       payload.lists = draft.lists
         .filter((_, i) => listBoxes[i].checked)
-        .map((l) => ({ name: l.name, description: l.description, entries: l.sections.flatMap((s) => s.titles.filter((t) => t.itemId).map((t) => ({ itemId: t.itemId, section: s.name }))) }));
+        .map((l) => ({ name: l.name, description: l.description, entries: l.sections.flatMap((s) => s.titles.filter(ref).map((t) => ({ ...ref(t), section: s.name }))) }));
+      if (toImport) inlineMessage(message, `Importing ${plural(toImport, 'new title')}… this can take a minute.`, 'info');
       try {
-        await api(`/admin/franchises/${franchise.id}/apply`, { method: 'POST', body: payload });
-        toast('Applied');
+        const result = await api(`/admin/franchises/${franchise.id}/apply`, { method: 'POST', body: payload });
+        const failed = result.failed?.length ? `, ${plural(result.failed.length, 'title')} could not be imported (${result.failed.map((f) => f.title).join(', ')})` : '';
+        toast(`Applied${result.imported?.length ? `: ${plural(result.imported.length, 'new title')} imported` : ''}${failed}`);
         close(true);
         render({ scroll: false });
       } catch (error) {
@@ -409,12 +417,18 @@ function reviewDraft(franchise, draft, body, close) {
 
   replace(
     body,
-    h('p', { class: 'muted' }, 'Tick what you want to keep. Titles that aren’t in DigShelf are skipped — import them first and draft again to include them.', missing ? ` (${plural(missing, 'title')} missing.)` : ''),
+    h(
+      'p',
+      { class: 'muted' },
+      'Tick what you want to keep.',
+      toImport ? ` ${plural(toImport, 'title')} not in DigShelf yet ${toImport === 1 ? 'was' : 'were'} found on TMDB/IGDB and will be imported when you apply.` : '',
+      missing ? ` ${plural(missing, 'title')} couldn’t be found and will be skipped: import ${missing === 1 ? 'it' : 'them'} by hand, then draft again.` : '',
+    ),
     block(descBox, 'Description', h('p', { class: 'draft-text' }, draft.description || '—')),
     block(tagBox, 'Tagline', h('p', { class: 'draft-text' }, draft.tagline || '—')),
     block(
       orderBox,
-      `Watch order (${matched.length} of ${draft.watchOrder.length} in DigShelf — replaces the current order)`,
+      `Watch order (${matched.length} of ${draft.watchOrder.length} titles — replaces the current order)`,
       h('ol', { class: 'draft-titles' }, draft.watchOrder.map(draftTitle)),
     ),
     draft.lists.map((l, i) =>

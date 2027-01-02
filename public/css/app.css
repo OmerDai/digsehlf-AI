@@ -1110,6 +1110,8 @@ a.stat-tile:hover, button.stat-tile:hover { transform: translateY(-2px); border-
 .draft-ok { display: inline-grid; place-items: center; margin-left: 6px; color: var(--accent); }
 .draft-ok .icon { width: 14px; height: 14px; }
 .draft-missing { margin-left: 8px; font-size: 12px; color: #ffd166; }
+.draft-new { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; font-size: 12px; color: var(--muted); }
+.draft-new .icon { width: 13px; height: 13px; }
 .draft-section h4 { margin: 8px 0 4px; font-size: 14px; color: var(--game); }
 @media (max-width: 700px) {
   .backdrop-field, .field-row--end, .collection-result { grid-template-columns: 1fr; }

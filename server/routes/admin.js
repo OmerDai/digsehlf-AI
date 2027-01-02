@@ -10,6 +10,7 @@ import { getItemDetail, listCards } from '../services/catalog.js';
 import { lastAutoRefresh, refreshStaleItems } from '../services/auto-refresh.js';
 import { MAX_COUNT, availableLists, cancelJob, getJob, startJob } from '../services/bulk-import.js';
 import { importItem, refreshItem, searchSource, sourceFor, sourceStatus } from '../services/importer.js';
+import { mapLimit } from '../services/sources/http.js';
 import { hashPassword } from '../auth.js';
 import { logImport, listImportLog } from '../services/import-log.js';
 import * as franchises from '../services/franchises.js';
@@ -418,10 +419,60 @@ adminRoutes.post('/franchises/:id/ai-draft', async (req, res) => {
   res.json(await ai.draftFranchise(id, instructions));
 });
 
+/**
+ * Titles of a draft that aren't in DigShelf yet come as { type, sourceId } (found on TMDB or
+ * IGDB when the draft was made): import them now, keeping their place. Returns the draft with
+ * item ids only, and what was imported or failed.
+ */
+async function importDraftTitles(body) {
+  const imported = [];
+  const failed = [];
+  const cache = new Map(); // one import per title, however many lists it's in
+  const itemOf = (ref) => {
+    if (!ref || typeof ref !== 'object' || ref.itemId) return Promise.resolve(ref?.itemId ?? ref);
+    const type = oneOf(ref.type, 'Type', ITEM_TYPES);
+    const sourceId = text(String(ref.sourceId ?? ''), 'Source id', { required: true, max: 20 });
+    const key = `${type}:${sourceId}`;
+    if (!cache.has(key)) {
+      cache.set(
+        key,
+        importItem(type, sourceId).then(
+          (r) => (imported.push({ itemId: r.itemId, type, title: ref.title ?? sourceId }), r.itemId),
+          (error) => {
+            if (error.extra?.itemId) return error.extra.itemId; // already there
+            failed.push({ title: ref.title ?? sourceId, error: error.message });
+            return null;
+          },
+        ),
+      );
+    }
+    return cache.get(key);
+  };
+  const refs = [...(Array.isArray(body.watchOrder) ? body.watchOrder : []), ...(Array.isArray(body.lists) ? body.lists.flatMap((l) => (Array.isArray(l?.entries) ? l.entries : [])) : [])];
+  if (refs.filter((r) => r && typeof r === 'object' && !r.itemId).length > 150) throw badRequest('Up to 150 new titles at a time.');
+  // A few at a time: each import asks the source for the title, its cast and (shows) every season.
+  const pending = refs.filter((r) => r && typeof r === 'object' && !r.itemId);
+  await mapLimit(pending, 3, itemOf);
+  const out = { ...body };
+  if (Array.isArray(body.watchOrder)) out.watchOrder = (await Promise.all(body.watchOrder.map(itemOf))).filter(Boolean);
+  if (Array.isArray(body.lists)) {
+    out.lists = await Promise.all(
+      body.lists.map(async (l) => ({
+        ...l,
+        entries: (await Promise.all((Array.isArray(l?.entries) ? l.entries : []).map(async (e) => ({ itemId: await itemOf(e), section: e?.section })))).filter((e) => e.itemId),
+      })),
+    );
+  }
+  return { draft: out, imported, failed };
+}
+
 adminRoutes.post('/franchises/:id/apply', async (req, res) => {
   const id = idParam(req.params.id, 'Franchise');
-  await franchises.applyDraft(id, req.body);
-  res.json(await franchises.getFranchise(id, null));
+  await franchises.getFranchise(id, null); // 404 before importing anything
+  const { draft, imported, failed } = await importDraftTitles(req.body);
+  await franchises.applyDraft(id, draft);
+  for (const t of imported) await logImport({ adminId: req.user.id, action: 'import', itemId: t.itemId, itemType: t.type, title: t.title, details: { source: sourceFor(t.type), via: 'franchise draft' } });
+  res.json({ ...(await franchises.getFranchise(id, null)), imported, failed });
 });
 
 // ── Data checks ─────────────────────────────────────────────────────────

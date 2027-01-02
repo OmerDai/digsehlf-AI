@@ -96,7 +96,10 @@ const IMPORT_FILMS = {
   9204: { title: 'Future Thing', release_date: '2031-01-01' },
 };
 const IMPORT_IMDB = { tt0000921: 9201 };
-const IMPORT_SHOWS = { 'Night Signal': [{ id: 7202, name: 'Night Signal', first_air_date: '2018-04-04', poster_path: null }] };
+const IMPORT_SHOWS = {
+  'Night Signal': [{ id: 7202, name: 'Night Signal', first_air_date: '2018-04-04', poster_path: null }],
+  'Quiet Relay': [{ id: 7303, name: 'Quiet Relay', first_air_date: '2018-04-04', poster_path: null }],
+};
 const IMPORT_SEARCH = {
   'Paper Moons': [9201],
   'Glass Harbour Story': [9202, 9203],
@@ -154,6 +157,9 @@ export function installFakeSources() {
         return json({ id: Number(generic[1]), title: `Film ${generic[1]}`, release_date: '2020-01-01', runtime: 90, overview: '', poster_path: null, credits: { cast: [], crew: [] } });
       }
       if (p === '/tv/7001') return json(tmdbShow());
+      // A second show, only on TMDB (the franchise AI test imports it).
+      if (p === '/tv/7303') return json({ id: 7303, name: 'Quiet Relay', first_air_date: '2018-04-04', episode_run_time: [50], overview: 'Radio static.', poster_path: null, status: 'Ended', genres: [], created_by: [], seasons: [{ season_number: 1 }], aggregate_credits: { cast: [], crew: [] } });
+      if (p === '/tv/7303/season/1') return json(season(1, 3));
       if (p === '/tv/7001/season/1') return json(season(1, 4));
       if (p === '/tv/7001/season/2') return json(season(2, showEpisodesInSeason2));
       const person = p.match(/^\/person\/(\d+)$/);
@@ -193,6 +199,8 @@ export function installFakeSources() {
           { title: 'The Long Orbit', year: 2021, type: 'movie' },
           { title: 'fresh film', year: freshYear, type: 'movie' },
           { title: 'The Long Orbit: Return', year: 2031, type: 'movie' },
+          { title: 'Harbor Lights Season 2', year: 2024, type: 'show' }, // in DigShelf, named by season
+          { title: 'Quiet Relay Season 2', year: 2020, type: 'show' }, // not in DigShelf yet, but on TMDB
         ],
         lists: [
           {

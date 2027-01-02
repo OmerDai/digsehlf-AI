@@ -9,6 +9,9 @@ import Anthropic from '@anthropic-ai/sdk';
 import { config } from '../config.js';
 import { many, one } from '../db.js';
 import { HttpError, notFound } from '../lib/errors.js';
+import { mapLimit } from './sources/http.js';
+import * as igdb from './sources/igdb.js';
+import * as tmdb from './sources/tmdb.js';
 
 const MODEL = 'claude-opus-5-5';
 
@@ -84,6 +87,10 @@ const norm = (text) =>
     .replace(/[^a-z0-9]+/g, ' ')
     .trim();
 const mainTitle = (text) => norm(String(text || '').split(/[:–—-]\s/)[0]);
+// Watch orders often list a show once per season ("Loki Season 2", "Daredevil (Season 1)"):
+// all of them are the one show in DigShelf.
+const SEASON = /\s*[(:,–—-]?\s*\b(season|series|s)\s*(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\b\)?\s*$/i;
+export const showTitle = (text) => String(text || '').replace(SEASON, '').trim();
 const yearOf = (date) => (date ? Number(String(date).slice(0, 4)) : null);
 
 /** Find the catalog item a model-written title refers to (same type, closest year), or null. */
@@ -96,11 +103,16 @@ export function matchTitle(ref, catalog) {
     return scored[0].diff <= 1 ? scored[0].c : null;
   };
   const sameType = catalog.filter((c) => c.type === ref.type);
-  return (
+  const found =
     pick(sameType.filter((c) => c.norm === wanted)) ||
-    pick(sameType.filter((c) => c.main === wanted || c.norm === mainTitle(ref.title))) ||
-    null
-  );
+    pick(sameType.filter((c) => c.main === wanted || c.norm === mainTitle(ref.title)));
+  if (found || ref.type !== 'show') return found || null;
+  // A show: without the season, and (a later season came out years after the first) with
+  // the year only used to choose between shows of the same name.
+  const base = norm(showTitle(ref.title));
+  const shows = sameType.filter((c) => c.norm === base || c.main === base);
+  if (shows.length === 1) return shows[0];
+  return pick(shows);
 }
 
 /** Catalog titles whose names share a significant word with the franchise (or its titles), as hints. */
@@ -194,5 +206,39 @@ export async function draftFranchise(franchiseId, instructions = '') {
       sections: (l.sections || []).slice(0, 30).map((s) => ({ name: String(s.name || '').slice(0, 80), titles: (s.titles || []).slice(0, 200).map(link) })),
     })),
   };
+  await findMissingOnSources([...draft.watchOrder, ...draft.lists.flatMap((l) => l.sections.flatMap((sec) => sec.titles))]);
   return { draft, model: response.model };
+}
+
+/**
+ * Titles that aren't in DigShelf yet: look each one up on TMDB (movies, shows) or IGDB
+ * (games). A clear match (same name, year within one) gets `source`, and is imported
+ * when the admin applies the draft. The rest stay "not found".
+ */
+async function findMissingOnSources(refs) {
+  const missing = new Map(); // one lookup per title, even if it appears in several lists
+  for (const ref of refs) {
+    if (ref.itemId) continue;
+    const key = `${ref.type}|${norm(ref.type === 'show' ? showTitle(ref.title) : ref.title)}|${ref.type === 'show' ? '' : ref.year ?? ''}`;
+    if (!missing.has(key)) missing.set(key, []);
+    missing.get(key).push(ref);
+  }
+  const lookups = [...missing.values()].slice(0, 120);
+  await mapLimit(lookups, 4, async (group) => {
+    const source = await findOnSource(group[0]).catch(() => null);
+    for (const ref of group) ref.source = source;
+  });
+}
+
+export async function findOnSource(ref) {
+  const title = ref.type === 'show' ? showTitle(ref.title) : ref.title;
+  let results = [];
+  if (ref.type === 'game') results = igdb.isConfigured() ? await igdb.search(title) : [];
+  else if (tmdb.isConfigured()) results = await tmdb.search(ref.type, title);
+  const wanted = norm(title);
+  const gap = (r) => (ref.year && r.year ? Math.abs(Number(r.year) - ref.year) : 0);
+  const same = results.filter((r) => norm(r.title) === wanted).sort((a, b) => gap(a) - gap(b));
+  // For a show, the year may be a later season's; take the closest show of that name.
+  const best = ref.type === 'show' ? same[0] : same.find((r) => gap(r) <= 1 && (ref.year || same.length === 1));
+  return best ? { type: ref.type, sourceId: String(best.sourceId), title: best.title, year: best.year ? Number(best.year) : null } : null;
 }

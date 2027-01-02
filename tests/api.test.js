@@ -764,7 +764,10 @@ describe('franchises, tags and shelves', () => {
     const { draft } = r.data;
     assert.equal(draft.tagline, 'Around and around we go.');
     // Titles are matched to the catalog (case and punctuation don't matter); unknown ones stay unmatched.
-    assert.deepEqual(draft.watchOrder.map((t) => t.itemId), [ids.movie, ids.fresh, null]);
+    assert.deepEqual(draft.watchOrder.map((t) => t.itemId), [ids.movie, ids.fresh, null, ids.show, null]);
+    // Titles not in DigShelf are looked up on the source: a clear match will be imported on apply.
+    assert.equal(draft.watchOrder[2].source, null, 'no exact match on TMDB: skipped');
+    assert.deepEqual(draft.watchOrder[4].source, { type: 'show', sourceId: '7303', title: 'Quiet Relay', year: 2018 });
     assert.deepEqual(draft.lists[0].sections.map((s) => s.titles.map((t) => t.itemId)), [[ids.movie], [ids.fresh, ids.show]]);
 
     // Nothing is saved until the admin applies it (an empty franchise isn't public yet).
@@ -779,12 +782,30 @@ describe('franchises, tags and shelves', () => {
     assert.equal(r.status, 200);
     assert.equal(r.data.franchise.tagline, 'Around and around we go.');
     assert.equal(r.data.franchise.description, ''); // not applied
-    assert.deepEqual(r.data.items.map((i) => i.id), [ids.movie, ids.fresh]);
+    assert.deepEqual(r.data.items.map((i) => i.id), [ids.movie, ids.fresh, ids.show]);
     assert.deepEqual(r.data.lists.map((l) => l.name), ['Release order', 'Top rated', 'Phases']);
     // Applying a list with the same name again replaces it instead of adding another.
     r = await admin('POST', `/admin/franchises/${id}/apply`, { lists: [{ name: 'phases', description: '', entries: [{ itemId: ids.fresh, section: '' }] }] });
     assert.equal(r.data.lists.length, 3);
     assert.deepEqual(r.data.lists[2].entries, [{ itemId: ids.fresh, section: '' }]);
+
+    // Applying the whole watch order imports the missing show and keeps its place.
+    const ref = (t) => (t.itemId ? { itemId: t.itemId } : t.source ? { ...t.source } : null);
+    r = await admin('POST', `/admin/franchises/${id}/apply`, {
+      watchOrder: draft.watchOrder.map(ref).filter(Boolean),
+      lists: [{ name: 'Shows', description: '', entries: [{ ...draft.watchOrder[4].source, section: 'TV' }] }],
+    });
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.data.failed, []);
+    assert.deepEqual(r.data.imported.map((t) => t.title), ['Quiet Relay']);
+    const quietRelay = r.data.imported[0].itemId;
+    assert.deepEqual(r.data.items.map((i) => i.id), [ids.movie, ids.fresh, ids.show, quietRelay]);
+    assert.equal(r.data.items.at(-1).type, 'show');
+    assert.deepEqual(r.data.lists.find((l) => l.name === 'Shows').entries, [{ itemId: quietRelay, section: 'TV' }]);
+    // Once it's in DigShelf, applying again doesn't import it twice.
+    r = await admin('POST', `/admin/franchises/${id}/apply`, { watchOrder: [{ ...draft.watchOrder[4].source }] });
+    assert.deepEqual(r.data.imported, []);
+    assert.deepEqual(r.data.items.map((i) => i.id), [quietRelay]);
   });
 });
 
@@ -847,8 +868,8 @@ describe('admin: users, support and history', () => {
     assert.equal(bulk.admin.username, 'boss');
     assert.equal(bulk.details.listLabel, 'Popular');
     assert.equal(typeof bulk.details.imported, 'number');
-    const imp = r.data.entries.find((e) => e.action === 'import' && e.itemType === 'show');
-    assert.equal(imp.title, 'Harbor Lights');
+    const imp = r.data.entries.find((e) => e.action === 'import' && e.itemType === 'show' && e.title === 'Harbor Lights');
+    assert.equal(imp.admin.username, 'boss');
     assert.equal((await admin('GET', '/admin/import-log?action=refresh')).data.entries.every((e) => e.action === 'refresh'), true);
   });
 });
