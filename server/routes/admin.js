@@ -489,6 +489,14 @@ async function logDraftImports(req, imported) {
   for (const t of imported) await logImport({ adminId: req.user.id, action: 'import', itemId: t.itemId, itemType: t.type, title: t.title, details: { source: sourceFor(t.type), via: 'franchise AI helper' } });
 }
 
+// New titles since the page was made, and where each goes. Nothing is saved: the admin
+// picks what to add, and the editor sends the updated order and lists to /apply.
+adminRoutes.post('/franchises/:id/ai-update', async (req, res) => {
+  const id = idParam(req.params.id, 'Franchise');
+  const instructions = text(req.body.instructions, 'Instructions', { max: 1000 }) ?? '';
+  res.json(await ai.draftUpdate(id, instructions));
+});
+
 adminRoutes.post('/franchises/:id/apply', async (req, res) => {
   const id = idParam(req.params.id, 'Franchise');
   await franchises.getFranchise(id, null); // 404 before importing anything

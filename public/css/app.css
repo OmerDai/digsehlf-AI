@@ -1113,6 +1113,11 @@ a.stat-tile:hover, button.stat-tile:hover { transform: translateY(-2px); border-
 .draft-missing { margin-left: 8px; font-size: 12px; color: #ffd166; }
 .draft-new { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; font-size: 12px; color: var(--muted); }
 .draft-new .icon { width: 13px; height: 13px; }
+.update-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.update-row .draft-block-head { display: flex; align-items: center; gap: 10px; }
+.update-row .draft-title { list-style: none; flex: 1; }
+.update-row.is-missing { opacity: 0.6; }
+.update-where { margin: 6px 0 0 30px; padding: 0; list-style: none; font-size: 0.85rem; display: grid; gap: 2px; }
 .list-ai { display: grid; gap: 8px; padding: 12px 14px; border-radius: 14px; }
 .franchise-edit-row.is-missing { opacity: 0.6; }
 .franchise-edit-row .draft-new, .franchise-edit-row .draft-missing { margin-left: auto; white-space: nowrap; }

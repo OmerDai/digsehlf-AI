@@ -808,6 +808,37 @@ describe('franchises, tags and shelves', () => {
     assert.deepEqual(r.data.items.map((i) => i.id), [quietRelay]);
   });
 
+  test('the AI helper finds titles a franchise is missing and where each one goes', async () => {
+    let r = await admin('POST', '/admin/franchises', { name: 'Orbit Update' });
+    const id = r.data.franchiseId;
+    await admin('PUT', `/admin/franchises/${id}/items`, { itemIds: [ids.movie, ids.fresh] });
+    r = await admin('POST', `/admin/franchises/${id}/lists`, { name: 'Phases', kind: 'manual' });
+    const listId = r.data.listId;
+    await admin('PUT', `/admin/franchise-lists/${listId}/items`, { entries: [{ itemId: ids.movie, section: 'Phase One' }, { itemId: ids.fresh, section: 'Phase Two' }] });
+    assert.equal((await alice('POST', `/admin/franchises/${id}/ai-update`, {})).status, 403);
+    assert.equal((await admin('POST', '/admin/franchises/99999/ai-update', {})).status, 404);
+
+    r = await admin('POST', `/admin/franchises/${id}/ai-update`, { instructions: 'Only 2025.' });
+    assert.equal(r.status, 200);
+    const prompt = aiRequests.at(-1).messages[0].content;
+    assert.match(prompt, /Today is \d{4}-\d\d-\d\d/);
+    assert.match(prompt, /1\. The Long Orbit \(2021, movie\)/, 'the watch order, numbered');
+    assert.match(prompt, /List 1: Phases\n  \[Section: Phase One\]\n  1\. The Long Orbit/, 'each list, numbered');
+    assert.match(prompt, /Only 2025\./);
+    assert.equal(r.data.note, 'Found two new titles.');
+    const [echo, nowhere, harbor, ...rest] = r.data.additions;
+    assert.equal(rest.length, 0, 'titles already in the franchise are left out');
+    assert.deepEqual(echo.source, { type: 'show', sourceId: '7505', title: 'Echo Harbor', year: 2025 });
+    assert.equal(echo.watchOrderAfter, ids.movie);
+    assert.deepEqual(echo.lists, [{ listId, list: 'Phases', section: 'Phase One', after: ids.movie }]);
+    assert.equal(nowhere.source, null);
+    assert.equal(harbor.itemId, ids.show);
+    assert.equal(harbor.watchOrderAfter, ids.fresh);
+    assert.deepEqual(harbor.lists, [{ listId, list: 'Phases', section: 'Phase Three', after: 0 }], 'unknown list numbers are dropped');
+    // Nothing changed yet.
+    assert.deepEqual((await admin('GET', `/franchises/${id}`)).data.items.map((i) => i.id), [ids.movie, ids.fresh]);
+  });
+
   test('the AI helper fixes one hand-picked list; new titles are imported when it is saved', async () => {
     let r = await admin('POST', '/admin/franchises', { name: 'Signal Saga' });
     const id = r.data.franchiseId;

@@ -298,6 +298,118 @@ export async function draftList(listId, instructions = '') {
   return { sections, note: String(raw.note || '').slice(0, 500) };
 }
 
+// ── Updating a franchise with new titles ─────────────────────────────────
+const UPDATE_SCHEMA = {
+  type: 'object',
+  properties: {
+    additions: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          title: { type: 'string' },
+          year: { type: 'integer' },
+          type: { type: 'string', enum: ['movie', 'show', 'game'] },
+          watchOrderAfter: { type: 'integer' },
+          lists: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: { list: { type: 'integer' }, section: { type: 'string' }, after: { type: 'integer' } },
+              required: ['list', 'section', 'after'],
+              additionalProperties: false,
+            },
+          },
+        },
+        required: ['title', 'year', 'type', 'watchOrderAfter', 'lists'],
+        additionalProperties: false,
+      },
+    },
+    note: { type: 'string' },
+  },
+  required: ['additions', 'note'],
+  additionalProperties: false,
+};
+
+const UPDATE_SYSTEM = `You help the admin of DigShelf, a site where people track the movies, TV shows and video games they watch and play, keep a franchise page up to date.
+You get the franchise's watch order and its hand-picked lists, each title numbered. Find the titles that belong to the franchise but are missing: usually ones released since the page was made, plus any released or officially announced with a date that the page leaves out. Do not repeat titles that are already there, and do not rewrite anything.
+For each missing title give:
+- title: exactly as officially released in English; year: first release year (0 if unknown); type.
+- watchOrderAfter: the number of the watch-order title it comes right after (0 = at the very start).
+- lists: for each hand-picked list it belongs in: list (the list's number), section (an existing section name, or a new one such as the next phase), and after (the number of the title in that list it comes right after; 0 = first in its section).
+List a TV show once, not once per season. If nothing is missing, return no additions.
+note: one or two plain sentences telling the admin what you found.`;
+
+/**
+ * Ask Claude which titles a franchise is missing and where each one goes.
+ * Returns { additions: [{ title, year, type, itemId, item, source,
+ *   watchOrderAfter: itemId | 0 (start) | null (not in the watch order: it's there already),
+ *   lists: [{ listId, section, after: itemId | 0 }] }], note }.
+ */
+export async function draftUpdate(franchiseId, instructions = '') {
+  const franchise = await one('SELECT * FROM franchises WHERE id = $1', [franchiseId]);
+  if (!franchise) throw notFound('Franchise not found.');
+  const order = await many(
+    `SELECT i.id, i.title, i.type, i.release_date FROM franchise_items fi JOIN items i ON i.id = fi.item_id
+      WHERE fi.franchise_id = $1 ORDER BY fi.position`,
+    [franchiseId],
+  );
+  const lists = await many(`SELECT id, name, description FROM franchise_lists WHERE franchise_id = $1 AND kind = 'manual' ORDER BY position, id`, [franchiseId]);
+  const entries = await many(
+    `SELECT li.list_id, li.section, i.id, i.title, i.type, i.release_date FROM franchise_list_items li
+       JOIN franchise_lists l ON l.id = li.list_id JOIN items i ON i.id = li.item_id
+      WHERE l.franchise_id = $1 ORDER BY li.list_id, li.position`,
+    [franchiseId],
+  );
+  const listText = lists.map((l, n) => {
+    const own = entries.filter((e) => e.list_id === l.id);
+    let out = `List ${n + 1}: ${l.name}${l.description ? ` (${l.description})` : ''}`;
+    let last = null;
+    own.forEach((e, i) => {
+      if (e.section !== last) out += `\n  [Section: ${e.section || '(no name)'}]`;
+      last = e.section;
+      out += `\n  ${i + 1}. ${e.title} (${yearOf(e.release_date) || 'year unknown'}, ${e.type})`;
+    });
+    return own.length ? out : `${out}\n  (empty)`;
+  });
+  const prompt = [
+    `Today is ${new Date().toISOString().slice(0, 10)}.`,
+    `Franchise: ${franchise.name}`,
+    order.length ? `Watch order:\n${order.map((t, i) => `${i + 1}. ${t.title} (${yearOf(t.release_date) || 'year unknown'}, ${t.type})`).join('\n')}` : 'The watch order is empty.',
+    lists.length ? `Hand-picked lists:\n${listText.join('\n\n')}` : 'It has no hand-picked lists.',
+    instructions ? `The admin's instructions: ${instructions}` : null,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  const { raw } = await askClaude(UPDATE_SYSTEM, prompt, UPDATE_SCHEMA);
+  const link = await catalogLinker();
+  const inOrder = new Set(order.map((t) => t.id));
+  const seen = new Set();
+  const additions = [];
+  for (const a of (raw.additions || []).slice(0, 100)) {
+    const t = link(a);
+    const key = t.itemId ? `id:${t.itemId}` : `${t.type}:${norm(t.type === 'show' ? showTitle(t.title) : t.title)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const at = Number(a.watchOrderAfter);
+    const watchOrderAfter = t.itemId && inOrder.has(t.itemId) ? null : at > 0 && order[at - 1] ? order[at - 1].id : 0;
+    const placements = [];
+    for (const p of Array.isArray(a.lists) ? a.lists : []) {
+      const list = lists[Number(p.list) - 1];
+      if (!list || placements.some((x) => x.listId === list.id)) continue;
+      const own = entries.filter((e) => e.list_id === list.id);
+      if (t.itemId && own.some((e) => e.id === t.itemId)) continue; // already in it
+      const after = Number(p.after) > 0 && own[p.after - 1] ? own[p.after - 1].id : 0;
+      placements.push({ listId: list.id, list: list.name, section: String(p.section || '').slice(0, 80), after });
+    }
+    if (watchOrderAfter === null && !placements.length) continue; // nothing new
+    additions.push({ ...t, watchOrderAfter, lists: placements });
+  }
+  await findMissingOnSources(additions);
+  return { additions, note: String(raw.note || '').slice(0, 500) };
+}
+
 /**
  * Titles that aren't in DigShelf yet: look each one up on TMDB (movies, shows) or IGDB
  * (games). A clear match (same name, year within one) gets `source`, and is imported

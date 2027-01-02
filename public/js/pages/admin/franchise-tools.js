@@ -589,6 +589,134 @@ function aiDialog(franchise) {
 }
 
 /**
+ * "Update with AI": the AI finds titles the franchise is missing (new releases, mostly)
+ * and says where each goes in the watch order and in each hand-picked list. The admin
+ * ticks what to add; everything else stays exactly as it is.
+ */
+function updateDialog(data) {
+  const { franchise } = data;
+  const instructions = h('textarea', {
+    class: 'input textarea',
+    rows: '2',
+    maxlength: '1000',
+    placeholder: 'Optional, e.g. “Only what came out in 2026” or “Skip the animated shows”',
+  });
+  const message = h('div', { class: 'form-message' });
+  const go = h('button', { type: 'button', class: 'btn btn--accent' }, icon('star'), 'Find new titles');
+  const body = h(
+    'div',
+    { class: 'form-fields' },
+    h('p', { class: 'muted' }, 'Claude looks for titles this franchise is missing — usually ones released since it was set up — and where each belongs in the watch order and your hand-picked lists. You choose what to add; nothing else changes.'),
+    field('Instructions for the AI', instructions),
+    message,
+    h('div', { class: 'form-actions' }, go),
+  );
+  const modal = openModal({ title: `Update “${franchise.name}” with AI`, className: 'modal-wide', content: body });
+  go.addEventListener('click', () =>
+    busy(go, async () => {
+      go.lastChild.textContent = 'Looking… (up to a minute)';
+      try {
+        const result = await api(`/admin/franchises/${franchise.id}/ai-update`, { method: 'POST', body: { instructions: instructions.value } });
+        reviewUpdate(data, result, body, modal.close);
+      } catch (error) {
+        go.lastChild.textContent = 'Try again';
+        inlineMessage(message, error.message);
+      }
+    }),
+  );
+  instructions.focus();
+}
+
+function reviewUpdate(data, { additions, note }, body, close) {
+  const { franchise } = data;
+  const cards = new Map([...data.items, ...(data.extraItems || [])].map((i) => [i.id, i]));
+  const nameOf = (itemId) => cards.get(itemId)?.title ?? 'a title';
+  const lists = new Map(data.lists.map((l) => [l.id, l]));
+  const usable = (a) => a.itemId || a.source;
+  const rows = additions.map((a) => {
+    const box = h('input', { type: 'checkbox', checked: Boolean(usable(a)), disabled: !usable(a), 'aria-label': `Add ${a.title}` });
+    const where = [
+      a.watchOrderAfter === null ? null : `Watch order: ${a.watchOrderAfter ? `after ${nameOf(a.watchOrderAfter)}` : 'at the start'}`,
+      ...a.lists.map((p) => `${p.list}${p.section ? ` → ${p.section}` : ''}${p.after ? `, after ${nameOf(p.after)}` : ', first in the section'}`),
+    ].filter(Boolean);
+    const el = h(
+      'li',
+      { class: `draft-block update-row${usable(a) ? '' : ' is-missing'}` },
+      h('label', { class: 'draft-block-head' }, box, draftTitle(a)),
+      h('ul', { class: 'update-where muted' }, where.map((w) => h('li', {}, w))),
+    );
+    return { a, box, el };
+  });
+
+  const message = h('div', { class: 'form-message' });
+  const apply = h('button', { type: 'button', class: 'btn btn--accent' }, icon('check'), 'Add selected');
+  apply.disabled = !rows.some((r) => r.box.checked);
+  for (const r of rows) r.box.addEventListener('change', () => (apply.disabled = !rows.some((x) => x.box.checked)));
+
+  apply.addEventListener('click', () =>
+    busy(apply, async () => {
+      const chosen = rows.filter((r) => r.box.checked).map((r) => r.a);
+      const ref = (a) => (a.itemId ? { itemId: a.itemId } : { type: a.source.type, sourceId: a.source.sourceId, title: a.source.title });
+      // Insert after the anchor title; several titles with the same anchor keep the AI's order.
+      const lastAt = new Map();
+      const insertAfter = (arr, key, index, entry) => {
+        const prev = lastAt.get(key);
+        const at = prev ? arr.indexOf(prev) + 1 : index;
+        arr.splice(at, 0, entry);
+        lastAt.set(key, entry);
+      };
+      let watchOrder = null;
+      const changed = new Map(); // listId -> entries
+      for (const a of chosen) {
+        if (a.watchOrderAfter !== null) {
+          watchOrder ??= data.items.map((i) => ({ itemId: i.id }));
+          const index = a.watchOrderAfter ? watchOrder.findIndex((e) => e.itemId === a.watchOrderAfter) + 1 || watchOrder.length : 0;
+          insertAfter(watchOrder, `w:${a.watchOrderAfter}`, index, ref(a));
+        }
+        for (const p of a.lists) {
+          const list = lists.get(p.listId);
+          if (!list) continue;
+          if (!changed.has(p.listId)) changed.set(p.listId, list.entries.map((e) => ({ ...e })));
+          const entries = changed.get(p.listId);
+          let index;
+          if (p.after) index = entries.findIndex((e) => e.itemId === p.after) + 1 || entries.length;
+          else {
+            const first = entries.findIndex((e) => (e.section || '') === p.section);
+            index = first === -1 ? entries.length : first;
+          }
+          insertAfter(entries, `${p.listId}:${p.after}:${p.section}`, index, { ...ref(a), section: p.section });
+        }
+      }
+      const payload = {
+        lists: [...changed].map(([listId, entries]) => ({ name: lists.get(listId).name, description: lists.get(listId).description, entries })),
+      };
+      if (watchOrder) payload.watchOrder = watchOrder;
+      const toImport = chosen.filter((a) => !a.itemId).length;
+      if (toImport) inlineMessage(message, `Importing ${plural(toImport, 'new title')}… this can take a minute.`, 'info');
+      try {
+        const r = await api(`/admin/franchises/${franchise.id}/apply`, { method: 'POST', body: payload });
+        const failed = r.failed?.length ? ` Could not import: ${r.failed.map((f) => f.title).join(', ')}.` : '';
+        toast(`Added ${plural(chosen.length - (r.failed?.length || 0), 'title')}.${failed}`);
+        close(true);
+        render({ scroll: false });
+      } catch (error) {
+        inlineMessage(message, error.message);
+      }
+    }),
+  );
+
+  replace(
+    body,
+    h('p', { class: 'muted' }, note || ''),
+    rows.length
+      ? h('ol', { class: 'update-list' }, rows.map((r) => r.el))
+      : h('p', { class: 'shelf-empty' }, 'Nothing missing — this franchise is up to date.'),
+    message,
+    h('div', { class: 'form-actions' }, h('button', { type: 'button', class: 'btn btn--ghost', onclick: () => close(false) }, rows.length ? 'Cancel' : 'Close'), rows.length ? apply : null),
+  );
+}
+
+/**
  * "Fill it in": the TMDB collection and AI buttons. Shown big on a brand-new
  * (empty) franchise, as a compact section otherwise.
  */
@@ -627,6 +755,16 @@ export async function fillSection(data, { fresh }) {
         'Add ANTHROPIC_API_KEY on the server to turn this on.',
         () => aiDialog(franchise),
       ),
+      fresh
+        ? null
+        : option(
+            'download',
+            'Update with AI',
+            'Finds new titles since it was set up and adds each one in its place in the watch order and your lists.',
+            tools.ai,
+            'Add ANTHROPIC_API_KEY on the server to turn this on.',
+            () => updateDialog(data),
+          ),
     ),
   );
 }

@@ -99,6 +99,7 @@ const IMPORT_IMDB = { tt0000921: 9201 };
 const IMPORT_SHOWS = {
   'Night Signal': [{ id: 7202, name: 'Night Signal', first_air_date: '2018-04-04', poster_path: null }],
   'Quiet Relay': [{ id: 7303, name: 'Quiet Relay', first_air_date: '2018-04-04', poster_path: null }],
+  'Echo Harbor': [{ id: 7505, name: 'Echo Harbor', first_air_date: '2025-03-03', poster_path: null }],
   'Signal Lost': [{ id: 7404, name: 'Signal Lost', first_air_date: '2019-02-02', poster_path: null }],
 };
 const IMPORT_SEARCH = {
@@ -163,6 +164,8 @@ export function installFakeSources() {
       if (p === '/tv/7303/season/1') return json(season(1, 3));
       if (p === '/tv/7404') return json({ id: 7404, name: 'Signal Lost', first_air_date: '2019-02-02', episode_run_time: [40], overview: 'Static.', poster_path: null, status: 'Ended', genres: [], created_by: [], seasons: [{ season_number: 1 }], aggregate_credits: { cast: [], crew: [] } });
       if (p === '/tv/7404/season/1') return json(season(1, 2));
+      if (p === '/tv/7505') return json({ id: 7505, name: 'Echo Harbor', first_air_date: '2025-03-03', episode_run_time: [40], overview: 'Echoes.', poster_path: null, status: 'Returning Series', genres: [], created_by: [], seasons: [{ season_number: 1 }], aggregate_credits: { cast: [], crew: [] } });
+      if (p === '/tv/7505/season/1') return json(season(1, 2));
       if (p === '/tv/7001/season/1') return json(season(1, 4));
       if (p === '/tv/7001/season/2') return json(season(2, showEpisodesInSeason2));
       const person = p.match(/^\/person\/(\d+)$/);
@@ -195,6 +198,19 @@ export function installFakeSources() {
     if (url.host === 'api.anthropic.com' && url.pathname === '/v1/messages') {
       const request = JSON.parse(options.body);
       aiRequests.push(request);
+      // Updating a franchise: new titles and where they go.
+      if (request.output_config.format.schema.properties.additions) {
+        const update = {
+          note: 'Found two new titles.',
+          additions: [
+            { title: 'Echo Harbor', year: 2025, type: 'show', watchOrderAfter: 1, lists: [{ list: 1, section: 'Phase One', after: 1 }] },
+            { title: 'The Long Orbit', year: 2021, type: 'movie', watchOrderAfter: 0, lists: [] }, // already there
+            { title: 'Nowhere At All', year: 2030, type: 'movie', watchOrderAfter: 2, lists: [{ list: 1, section: 'Phase Three', after: 0 }] },
+            { title: 'Harbor Lights', year: 2022, type: 'show', watchOrderAfter: 2, lists: [{ list: 1, section: 'Phase Three', after: 0 }, { list: 9, section: 'x', after: 0 }] },
+          ],
+        };
+        return json({ id: 'msg_test', type: 'message', role: 'assistant', model: 'claude-opus-5-5', stop_reason: 'end_turn', stop_sequence: null, content: [{ type: 'text', text: JSON.stringify(update) }], usage: { input_tokens: 10, output_tokens: 10 } });
+      }
       // Fixing one list: the answer is that list's sections.
       if (request.output_config.format.schema.properties.sections) {
         const list = {
