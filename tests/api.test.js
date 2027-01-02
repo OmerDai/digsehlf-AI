@@ -1537,6 +1537,9 @@ describe('getting back in, account settings and privacy', () => {
     let r = await helen('POST', '/auth/register', { username: 'helen', email: 'helen@example.com', password: 'helens-secret-9', acceptTerms: true });
     const helenId = r.data.user.id;
     await helen('PUT', `/me/items/${ids.movie}/status`, { status: 'completed' });
+    await helen('PUT', '/users/alice/follow', { following: true });
+    const aliceFollowers = (await guest('GET', '/users/alice')).data.stats.followers;
+    assert.ok((await guest('GET', '/users/alice/followers')).data.users.some((u) => u.username === 'helen'));
     // (helen confirms her email so she may review)
     await helen('POST', '/auth/verify-email', { token: tokenOf(lastMail('helen@example.com')) });
     assert.equal((await helen('PUT', `/me/items/${ids.movie}/review`, { body: 'Helen was here.' })).status, 200);
@@ -1553,6 +1556,10 @@ describe('getting back in, account settings and privacy', () => {
     const reviews = (await guest('GET', `/items/${ids.movie}/reviews`)).data.reviews;
     assert.ok(!reviews.some((x) => x.user.username === 'helen'), 'their reviews are hidden');
     assert.equal((await admin('GET', '/admin/users?q=helen')).data.users[0].suspended.reason, 'Spam');
+    // A suspended member drops out of follower lists and counts (their profile can't be opened).
+    const followers = async () => (await guest('GET', '/users/alice/followers')).data.users.map((u) => u.username);
+    assert.ok(!(await followers()).includes('helen'));
+    assert.equal((await guest('GET', '/users/alice')).data.stats.followers, aliceFollowers - 1);
 
     assert.equal((await admin('PUT', `/admin/users/${helenId}/suspension`, { suspended: false })).status, 200);
     assert.equal((await helen('POST', '/auth/login', { login: 'helen', password: 'helens-secret-9' })).status, 200);
@@ -1720,6 +1727,17 @@ describe('getting back in, account settings and privacy', () => {
       assert.equal(mine.isPublic, false);
       assert.equal((await admin('GET', `/franchises/${tiny}`)).status, 200);
       assert.ok(!(await guest('GET', `/items/${ids.movie}`)).data.franchises.some((f) => f.id === tiny));
+      // Search doesn't offer it to members either (it would open "not found").
+      assert.ok(!(await guest('GET', '/search?q=Tiny%20Duo')).data.franchises.some((f) => f.id === tiny));
+      assert.ok((await admin('GET', '/search?q=Tiny%20Duo')).data.franchises.some((f) => f.id === tiny));
+      // As a child of a big franchise, it isn't listed on the parent's page for members.
+      const big = (await admin('POST', '/admin/franchises', { name: 'Big Parent' })).data.franchiseId;
+      await admin('PUT', `/admin/franchises/${big}/items`, { itemIds: [ids.movie, ids.show, ids.game] });
+      assert.equal((await admin('PATCH', `/admin/franchises/${tiny}`, { name: 'Tiny Duo', parentId: big })).status, 200);
+      assert.ok(!(await guest('GET', `/franchises/${big}`)).data.children.some((c) => c.id === tiny));
+      assert.ok((await admin('GET', `/franchises/${big}`)).data.children.some((c) => c.id === tiny));
+      await admin('PATCH', `/admin/franchises/${tiny}`, { name: 'Tiny Duo', parentId: null });
+      await admin('DELETE', `/admin/franchises/${big}`);
       await admin('PUT', `/admin/franchises/${tiny}/items`, { itemIds: [ids.movie, ids.show, ids.game] });
       assert.equal((await guest('GET', `/franchises/${tiny}`)).status, 200);
       assert.ok((await guest('GET', '/site')).data.franchises >= 1);

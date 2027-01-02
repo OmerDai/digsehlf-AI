@@ -136,14 +136,20 @@ export async function setStatus(userId, itemId, status) {
   return { ...(await getTracking(itemId, userId)), removedLikeAndRating: removed };
 }
 
-async function requireStarted(userId, itemId, action) {
-  const { me } = await getTracking(itemId, userId);
-  if (!me.started) throw new HttpError(409, `Start it first, then you can ${action}.`, 'NOT_STARTED');
+/** Has the member started this title? (A show counts as started once an episode is watched.) */
+async function requireStarted(userId, item, action) {
+  const { started } = await one(
+    item.type === 'show'
+      ? `SELECT EXISTS (SELECT 1 FROM user_episodes ue JOIN episodes e ON e.id = ue.episode_id WHERE ue.user_id = $1 AND e.item_id = $2) AS started`
+      : `SELECT EXISTS (SELECT 1 FROM user_items WHERE user_id = $1 AND item_id = $2 AND status <> 'not_started') AS started`,
+    [userId, item.id],
+  );
+  if (!started) throw new HttpError(409, `Start it first, then you can ${action}.`, 'NOT_STARTED');
 }
 
 export async function setLiked(userId, itemId, liked) {
-  if (liked) await requireStarted(userId, itemId, 'like it');
-  else await getItem(itemId);
+  const item = await getItem(itemId);
+  if (liked) await requireStarted(userId, item, 'like it');
   await transaction(async (db) => {
     await ensureRow(db, userId, itemId);
     await db.run('UPDATE user_items SET liked = $3, updated_at = now() WHERE user_id = $1 AND item_id = $2', [userId, itemId, liked]);
@@ -157,7 +163,7 @@ export async function setRating(userId, itemId, rating) {
   const item = await getItem(itemId);
   if (rating !== null) {
     if (!item.released) throw new HttpError(409, "This isn't out yet. Rating opens on release day.", 'NOT_RELEASED');
-    await requireStarted(userId, itemId, 'rate it');
+    await requireStarted(userId, item, 'rate it');
   }
   await transaction(async (db) => {
     await ensureRow(db, userId, itemId);
@@ -171,7 +177,7 @@ export async function setRating(userId, itemId, rating) {
 export async function setFavorite(userId, itemId, favorite) {
   const item = await getItem(itemId);
   if (favorite) {
-    await requireStarted(userId, itemId, 'make it a favorite');
+    await requireStarted(userId, item, 'make it a favorite');
     const { n } = await one(
       `SELECT count(*)::int AS n FROM user_items ui JOIN items i ON i.id = ui.item_id
         WHERE ui.user_id = $1 AND i.type = $2 AND ui.favorite_at IS NOT NULL AND ui.item_id <> $3`,

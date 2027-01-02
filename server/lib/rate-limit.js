@@ -11,6 +11,7 @@ export function rateLimit({ windowMs, max, message, key }) {
   if (process.env.NODE_ENV === 'test' && !key) max *= 100;
   const keyOf = key ?? ((req) => req.ip);
   const hits = new Map(); // ip -> { count, resetAt }
+  let sweptAt = 0;
   return (req, res, next) => {
     const now = Date.now();
     const key = keyOf(req);
@@ -21,7 +22,12 @@ export function rateLimit({ windowMs, max, message, key }) {
       hits.set(key, entry);
     }
     entry.count += 1;
-    if (hits.size > 10_000) for (const [k, v] of hits) if (v.resetAt <= now) hits.delete(k);
+    // Forget finished windows now and then (at most once a minute, so a busy server doesn't
+    // walk the whole list on every request).
+    if (hits.size > 10_000 && now - sweptAt > 60_000) {
+      sweptAt = now;
+      for (const [k, v] of hits) if (v.resetAt <= now) hits.delete(k);
+    }
     if (entry.count > max) throw new HttpError(429, message, 'RATE_LIMITED');
     next();
   };

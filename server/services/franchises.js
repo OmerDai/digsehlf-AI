@@ -48,25 +48,39 @@ const publicCountSql = (param) =>
   `(SELECT count(DISTINCT fi.item_id) FROM franchise_items fi JOIN items i ON i.id = fi.item_id
      WHERE i.hidden_at IS NULL AND fi.franchise_id IN (${subtreeSql(param)}))`;
 
+// Every franchise's title counts in one pass: walk all the trees at once (root -> each
+// franchise under it), then count the distinct titles under each root. Join it as "fc".
+const COUNTS_SQL = `
+  WITH RECURSIVE tree AS (
+    SELECT id AS root, id, ARRAY[id] AS path FROM franchises
+    UNION ALL
+    SELECT tree.root, f.id, tree.path || f.id FROM franchises f JOIN tree ON f.parent_id = tree.id WHERE NOT f.id = ANY(tree.path)
+  )
+  SELECT tree.root AS franchise_id,
+         count(DISTINCT fi.item_id)::int AS item_count,
+         count(DISTINCT fi.item_id) FILTER (WHERE i.hidden_at IS NULL)::int AS public_count
+    FROM tree JOIN franchise_items fi ON fi.franchise_id = tree.id JOIN items i ON i.id = fi.item_id
+   GROUP BY tree.root`;
+
 /** The ids of franchises with enough titles to show the public. */
 export async function publicFranchiseIds() {
-  return (await many(`SELECT f.id FROM franchises f WHERE ${publicCountSql('f.id')} >= ${minTitles()}`)).map((r) => r.id);
+  return (await many(`SELECT f.id FROM franchises f LEFT JOIN (${COUNTS_SQL}) fc ON fc.franchise_id = f.id WHERE coalesce(fc.public_count, 0) >= $1`, [minTitles()])).map((r) => r.id);
 }
 
 /** Franchises with enough titles to show the public. */
 export async function countPublicFranchises() {
-  return (await one(`SELECT count(*)::int AS n FROM franchises f WHERE ${publicCountSql('f.id')} >= ${minTitles()}`)).n;
+  return (await one(`SELECT count(*)::int AS n FROM franchises f LEFT JOIN (${COUNTS_SQL}) fc ON fc.franchise_id = f.id WHERE coalesce(fc.public_count, 0) >= $1`, [minTitles()])).n;
 }
 
 export async function listFranchises({ all = false } = {}) {
   const rows = await many(
-    `SELECT f.*, ${publicCountSql('f.id')} >= ${minTitles()} AS is_public, (SELECT count(DISTINCT item_id)::int FROM franchise_items WHERE franchise_id IN (${subtreeSql('f.id')})) AS item_count,
+    `SELECT f.*, coalesce(fc.public_count, 0) >= ${minTitles()} AS is_public, coalesce(fc.item_count, 0) AS item_count,
             (SELECT array_agg(poster_url) FROM (
                SELECT i.poster_url FROM items i
                 WHERE i.id IN (${franchiseItemIdsSql('f.id')}) AND i.poster_url IS NOT NULL
                 ORDER BY i.release_date NULLS LAST LIMIT 4) p) AS posters
-       FROM franchises f
-      WHERE $1::boolean OR ${publicCountSql('f.id')} >= ${minTitles()}
+       FROM franchises f LEFT JOIN (${COUNTS_SQL}) fc ON fc.franchise_id = f.id
+      WHERE $1::boolean OR coalesce(fc.public_count, 0) >= ${minTitles()}
       ORDER BY lower(f.name)`,
     [all],
   );
@@ -86,10 +100,13 @@ export async function getFranchise(id, userId, { all = true } = {}) {
      ) SELECT id, name FROM up ORDER BY depth DESC`,
     [id],
   );
+  // Child franchises too small to show yet are left out for members (their page would be "not found").
   const children = await many(
-    `SELECT c.*, (SELECT count(DISTINCT item_id)::int FROM franchise_items WHERE franchise_id IN (${subtreeSql('c.id')})) AS item_count
-       FROM franchises c WHERE c.parent_id = $1 ORDER BY lower(c.name)`,
-    [id],
+    `SELECT c.*, coalesce(fc.item_count, 0) AS item_count
+       FROM franchises c LEFT JOIN (${COUNTS_SQL}) fc ON fc.franchise_id = c.id
+      WHERE c.parent_id = $1 AND ($2::boolean OR coalesce(fc.public_count, 0) >= ${minTitles()})
+      ORDER BY lower(c.name)`,
+    [id, all],
   );
 
   // Own titles in the admin's watch order, then titles from child franchises by release date.

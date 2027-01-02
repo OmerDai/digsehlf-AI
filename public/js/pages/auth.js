@@ -13,7 +13,14 @@ import { busy, hideSessionBanner, inlineMessage, toast } from '../ui.js';
 /** Only follow "next" links that stay on this site. */
 function safeNext(query) {
   const next = query.get('next') || '/';
-  return next.startsWith('/') && !next.startsWith('//') ? next : '/';
+  // Browsers read "/\other.site" like "//other.site", so check where the link really leads.
+  try {
+    const url = new URL(next, location.origin);
+    if (next.startsWith('/') && url.origin === location.origin) return url.pathname + url.search + url.hash;
+  } catch {
+    // not a link at all
+  }
+  return '/';
 }
 
 function field(label, input, help) {

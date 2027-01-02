@@ -17,7 +17,7 @@ const username = (value) => text(value, 'Username', { required: true, max: 40 })
 
 socialRoutes.get('/search', async (req, res) => {
   const limit = Math.min(Math.max(Number(req.query.limit) || 8, 1), 40);
-  res.json(await search(text(req.query.q, 'Search', { max: 100 }) ?? '', viewer(req), { limit }));
+  res.json(await search(text(req.query.q, 'Search', { max: 100 }) ?? '', viewer(req), { limit, allFranchises: req.user?.role === 'admin' }));
 });
 
 socialRoutes.get('/shelves/:page', async (req, res) => {

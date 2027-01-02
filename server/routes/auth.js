@@ -51,6 +51,7 @@ const suspended = () => new HttpError(403, 'This account is suspended. If you th
 const ACCOUNT_WINDOW_MS = 15 * 60 * 1000;
 const ACCOUNT_MAX_FAILURES = 10;
 const failures = new Map(); // lower(login) -> { count, resetAt }
+let failuresSweptAt = 0;
 
 function tooManyFailures(key) {
   const entry = failures.get(key);
@@ -66,7 +67,10 @@ function countFailure(key) {
   const entry = failures.get(key);
   if (!entry || entry.resetAt <= now) failures.set(key, { count: 1, resetAt: now + ACCOUNT_WINDOW_MS });
   else entry.count += 1;
-  if (failures.size > 50_000) for (const [k, v] of failures) if (v.resetAt <= now) failures.delete(k);
+  if (failures.size > 50_000 && now - failuresSweptAt > 60_000) {
+    failuresSweptAt = now;
+    for (const [k, v] of failures) if (v.resetAt <= now) failures.delete(k);
+  }
 }
 
 // Checking a password against this when there's no such account takes as long as a real

@@ -1,10 +1,11 @@
 // Site-wide search: titles first, then people, users and franchises.
 import { many } from '../db.js';
 import { listCards } from './catalog.js';
+import { publicFranchiseIds } from './franchises.js';
 
 const escapeLike = (q) => q.replace(/[\\%_]/g, (c) => `\\${c}`);
 
-export async function search(query, userId, { limit = 8 } = {}) {
+export async function search(query, userId, { limit = 8, allFranchises = false } = {}) {
   const q = String(query ?? '').trim().slice(0, 100);
   if (q.length < 1) return { query: q, items: [], people: [], users: [], franchises: [] };
   const like = escapeLike(q);
@@ -32,10 +33,13 @@ export async function search(query, userId, { limit = 8 } = {}) {
         ORDER BY ${rank('username').replaceAll('$LIT', '$2').replaceAll('$LIKE', '$1')}, username LIMIT $3`,
       [like, q, limit],
     ),
-    many(
-      `SELECT id, name FROM franchises WHERE name ILIKE '%' || $1 || '%'
-        ORDER BY ${rank('name').replaceAll('$LIT', '$2').replaceAll('$LIKE', '$1')}, name LIMIT $3`,
-      [like, q, limit],
+    // Franchises with too few titles to show yet are left out, except for admins.
+    (allFranchises ? Promise.resolve(null) : publicFranchiseIds()).then((ids) =>
+      many(
+        `SELECT id, name FROM franchises WHERE name ILIKE '%' || $1 || '%' AND ($4::int[] IS NULL OR id = ANY($4::int[]))
+          ORDER BY ${rank('name').replaceAll('$LIT', '$2').replaceAll('$LIKE', '$1')}, name LIMIT $3`,
+        [like, q, limit, ids],
+      ),
     ),
   ]);
   return {

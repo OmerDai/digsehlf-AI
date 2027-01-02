@@ -8,11 +8,19 @@ import { MAX_FILTER_TAGS, hasAllTags, parseTagIds } from './filters.js';
 
 export const PAGES = ['home', 'movie', 'show', 'game'];
 
-const AVG = '(SELECT avg(r.rating) FROM user_items r WHERE r.item_id = i.id AND r.rating IS NOT NULL)';
-const LIKES = '(SELECT count(*) FROM user_items r WHERE r.item_id = i.id AND r.liked)';
-const BUZZ = `(SELECT count(*) FROM activities a WHERE a.item_id = i.id AND a.created_at > now() - interval '30 days')`;
-const POPULAR_TAG = `EXISTS (SELECT 1 FROM item_tags it JOIN tags t ON t.id = it.tag_id WHERE it.item_id = i.id AND lower(t.name) = 'popular')`;
-const IN_PROGRESS = `(ui.status = 'in_progress'
+// Per-title numbers, counted once for all titles and joined in (not asked title by title).
+const STATS = {
+  rated: 'LEFT JOIN (SELECT item_id, avg(rating) AS avg FROM user_items WHERE rating IS NOT NULL GROUP BY item_id) st ON st.item_id = i.id',
+  liked: 'LEFT JOIN (SELECT item_id, count(*) AS likes FROM user_items WHERE liked GROUP BY item_id) st ON st.item_id = i.id',
+  buzz: `LEFT JOIN (SELECT item_id, count(*) AS buzz FROM activities WHERE created_at > now() - interval '30 days' GROUP BY item_id) st ON st.item_id = i.id
+         LEFT JOIN (SELECT DISTINCT it.item_id FROM item_tags it JOIN tags t ON t.id = it.tag_id WHERE lower(t.name) = 'popular') pt ON pt.item_id = i.id`,
+};
+const BUZZ = 'coalesce(st.buzz, 0)';
+const POPULAR_TAG = '(pt.item_id IS NOT NULL)';
+// Only titles the member has touched can be "in progress": check those few, not the catalog.
+const TOUCHED = `i.id IN (SELECT item_id FROM user_items WHERE user_id = $1::int
+                          UNION SELECT e.item_id FROM user_episodes ue JOIN episodes e ON e.id = ue.episode_id WHERE ue.user_id = $1::int)`;
+const IN_PROGRESS = `${TOUCHED} AND (ui.status = 'in_progress'
     OR (i.type = 'show' AND pr.watched_count > 0 AND pr.watched_count < ep.aired_count))`;
 
 /**
@@ -37,11 +45,12 @@ export const SHELF_KINDS = {
   },
   popular: {
     label: 'Popular (most activity lately, then the "Popular" tag)',
+    join: STATS.buzz,
     where: `(i.release_date IS NULL OR i.release_date <= current_date) AND (${BUZZ} > 0 OR ${POPULAR_TAG})`,
     orderBy: `${BUZZ} DESC, ${POPULAR_TAG} DESC, i.release_date DESC NULLS LAST`,
   },
-  top_rated: { label: 'Top rated on DigShelf', where: `${AVG} IS NOT NULL`, orderBy: `${AVG} DESC, i.title` },
-  most_liked: { label: 'Most liked on DigShelf', where: `${LIKES} > 0`, orderBy: `${LIKES} DESC, i.title` },
+  top_rated: { label: 'Top rated on DigShelf', join: STATS.rated, where: 'st.avg IS NOT NULL', orderBy: 'st.avg DESC, i.title' },
+  most_liked: { label: 'Most liked on DigShelf', join: STATS.liked, where: 'st.likes > 0', orderBy: 'st.likes DESC, i.title' },
   recent: { label: 'Recently added', orderBy: 'i.created_at DESC, i.id DESC' },
   tag: { label: 'Items with a tag or genre', needs: 'tag', where: 'EXISTS (SELECT 1 FROM item_tags it WHERE it.item_id = i.id AND it.tag_id = $3)', orderBy: 'i.release_date DESC NULLS LAST, i.title' },
   franchise: { label: 'A franchise', needs: 'franchise', where: `i.id IN (${franchiseItemIdsSql('$3')})`, orderBy: 'i.release_date NULLS LAST, i.title' },
@@ -98,6 +107,7 @@ export async function getPageShelves(page, userId) {
           where: `($2::text IS NULL OR i.type = $2) AND (${kind.where || 'TRUE'}) AND ${extra.where}`,
           params: [...params, ...extra.params],
           orderBy: kind.orderBy,
+          join: kind.join,
           limit: SHELF_SIZE,
         });
         return { ...s, itemType, items };

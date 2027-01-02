@@ -30,35 +30,35 @@ export async function getProfile(username, viewer = null) {
       viewerBlocks: Boolean(viewerId && (await one('SELECT 1 FROM blocks WHERE blocker_id = $1 AND blocked_id = $2', [viewerId, user.id]))),
     };
   }
-  const s = await one(
-    `SELECT
-       (SELECT count(*) FROM user_items ui JOIN items i ON i.id = ui.item_id
-         WHERE ui.user_id = $1 AND i.type = 'movie' AND ui.status = 'completed') AS movies_watched,
-       (SELECT coalesce(sum(i.runtime_minutes), 0) FROM user_items ui JOIN items i ON i.id = ui.item_id
-         WHERE ui.user_id = $1 AND i.type = 'movie' AND ui.status = 'completed') AS movie_minutes,
-       (SELECT count(*) FROM user_episodes WHERE user_id = $1) AS episodes_watched,
-       (SELECT coalesce(sum(coalesce(e.runtime_minutes, i.runtime_minutes, 0)), 0) FROM user_episodes ue
-          JOIN episodes e ON e.id = ue.episode_id JOIN items i ON i.id = e.item_id WHERE ue.user_id = $1) AS show_minutes,
-       (SELECT count(*) FROM user_items ui JOIN items i ON i.id = ui.item_id
-         WHERE ui.user_id = $1 AND i.type = 'game' AND ui.status = 'completed') AS games_completed,
-       (SELECT count(*) FROM user_items ui JOIN items i ON i.id = ui.item_id
-         WHERE ui.user_id = $1 AND i.type = 'game' AND ui.status = 'in_progress') AS games_playing,
-       (SELECT coalesce(sum(i.runtime_minutes), 0) FROM user_items ui JOIN items i ON i.id = ui.item_id
-         WHERE ui.user_id = $1 AND i.type = 'game' AND ui.status = 'completed') AS game_minutes,
-       (SELECT count(*) FROM user_items WHERE user_id = $1 AND rating IS NOT NULL) AS ratings,
-       (SELECT count(*) FROM user_items WHERE user_id = $1 AND liked) AS likes,
-       (SELECT count(*) FROM reviews WHERE user_id = $1) AS reviews,
-       (SELECT count(*) FROM follows WHERE followee_id = $1) AS followers,
-       (SELECT count(*) FROM follows WHERE follower_id = $1) AS following,
-       EXISTS (SELECT 1 FROM follows WHERE follower_id = $2::int AND followee_id = $1) AS viewer_follows,
-       EXISTS (SELECT 1 FROM blocks WHERE blocker_id = $2::int AND blocked_id = $1) AS viewer_blocks`,
-    [user.id, viewerId],
-  );
-  // Shows: how many started, and how many of those are finished (all aired episodes watched).
-  const shows = await listShowCards(user.id);
-  const showsFinished = shows.filter((c) => c.me.status === 'completed').length;
-
-  const favoriteCards = await listCards({ userId: user.id, where: 'ui.favorite_at IS NOT NULL', orderBy: 'ui.favorite_at', limit: 30 });
+  // The totals, the shows and the favorites don't depend on each other: ask for them together.
+  const [s, shows, favoriteCards] = await Promise.all([
+    one(
+      `SELECT
+         (SELECT count(*) FROM user_items ui JOIN items i ON i.id = ui.item_id
+           WHERE ui.user_id = $1 AND i.type = 'movie' AND ui.status = 'completed') AS movies_watched,
+         (SELECT coalesce(sum(i.runtime_minutes), 0) FROM user_items ui JOIN items i ON i.id = ui.item_id
+           WHERE ui.user_id = $1 AND i.type = 'movie' AND ui.status = 'completed') AS movie_minutes,
+         (SELECT count(*) FROM user_episodes WHERE user_id = $1) AS episodes_watched,
+         (SELECT coalesce(sum(coalesce(e.runtime_minutes, i.runtime_minutes, 0)), 0) FROM user_episodes ue
+            JOIN episodes e ON e.id = ue.episode_id JOIN items i ON i.id = e.item_id WHERE ue.user_id = $1) AS show_minutes,
+         (SELECT count(*) FROM user_items ui JOIN items i ON i.id = ui.item_id
+           WHERE ui.user_id = $1 AND i.type = 'game' AND ui.status = 'completed') AS games_completed,
+         (SELECT count(*) FROM user_items ui JOIN items i ON i.id = ui.item_id
+           WHERE ui.user_id = $1 AND i.type = 'game' AND ui.status = 'in_progress') AS games_playing,
+         (SELECT coalesce(sum(i.runtime_minutes), 0) FROM user_items ui JOIN items i ON i.id = ui.item_id
+           WHERE ui.user_id = $1 AND i.type = 'game' AND ui.status = 'completed') AS game_minutes,
+         (SELECT count(*) FROM user_items WHERE user_id = $1 AND rating IS NOT NULL) AS ratings,
+         (SELECT count(*) FROM user_items WHERE user_id = $1 AND liked) AS likes,
+         (SELECT count(*) FROM reviews WHERE user_id = $1) AS reviews,
+         (SELECT count(*) FROM follows f JOIN users fu ON fu.id = f.follower_id WHERE f.followee_id = $1 AND fu.suspended_at IS NULL) AS followers,
+         (SELECT count(*) FROM follows f JOIN users fu ON fu.id = f.followee_id WHERE f.follower_id = $1 AND fu.suspended_at IS NULL) AS following,
+         EXISTS (SELECT 1 FROM follows WHERE follower_id = $2::int AND followee_id = $1) AS viewer_follows,
+         EXISTS (SELECT 1 FROM blocks WHERE blocker_id = $2::int AND blocked_id = $1) AS viewer_blocks`,
+      [user.id, viewerId],
+    ),
+    showCounts(user.id),
+    listCards({ userId: user.id, where: 'ui.favorite_at IS NOT NULL', orderBy: 'ui.favorite_at', limit: 30 }),
+  ]);
   const favorites = { movie: [], show: [], game: [] };
   for (const card of favoriteCards) favorites[card.type].push(card);
 
@@ -74,8 +74,8 @@ export async function getProfile(username, viewer = null) {
     stats: {
       moviesWatched: s.movies_watched,
       episodesWatched: s.episodes_watched,
-      showsStarted: shows.length,
-      showsFinished,
+      showsStarted: shows.started,
+      showsFinished: shows.finished,
       gamesCompleted: s.games_completed,
       gamesPlaying: s.games_playing,
       ratings: s.ratings,
@@ -92,6 +92,23 @@ export async function getProfile(username, viewer = null) {
     },
     favorites,
   };
+}
+
+/**
+ * Shows a member started, and how many of those are finished (every aired episode watched).
+ * Counted in the database, so a member with hundreds of shows gets the right number.
+ */
+async function showCounts(userId) {
+  return one(
+    `SELECT count(*)::int AS started,
+            count(*) FILTER (WHERE a.aired > 0 AND w.watched >= a.aired)::int AS finished
+       FROM (SELECT e.item_id, count(*) AS watched FROM user_episodes ue JOIN episodes e ON e.id = ue.episode_id
+              WHERE ue.user_id = $1 GROUP BY e.item_id) w
+       JOIN items i ON i.id = w.item_id AND i.type = 'show' AND i.hidden_at IS NULL
+       CROSS JOIN LATERAL (SELECT count(*) FILTER (WHERE air_date IS NULL OR air_date <= current_date) AS aired
+                             FROM episodes WHERE item_id = w.item_id) a`,
+    [userId],
+  );
 }
 
 function listShowCards(userId) {
@@ -125,10 +142,11 @@ export async function getProfileList(username, tab, viewer = null) {
       return { reviews: await listReviews({ userId: user.id, viewerId }) };
     case 'followers':
     case 'following': {
+      // Suspended members are left out: their profiles can't be opened.
       const users = await many(
         tab === 'followers'
-          ? `SELECT u.id, u.username, u.role FROM follows f JOIN users u ON u.id = f.follower_id WHERE f.followee_id = $1 ORDER BY f.created_at DESC`
-          : `SELECT u.id, u.username, u.role FROM follows f JOIN users u ON u.id = f.followee_id WHERE f.follower_id = $1 ORDER BY f.created_at DESC`,
+          ? `SELECT u.id, u.username, u.role FROM follows f JOIN users u ON u.id = f.follower_id WHERE f.followee_id = $1 AND u.suspended_at IS NULL ORDER BY f.created_at DESC`
+          : `SELECT u.id, u.username, u.role FROM follows f JOIN users u ON u.id = f.followee_id WHERE f.follower_id = $1 AND u.suspended_at IS NULL ORDER BY f.created_at DESC`,
         [user.id],
       );
       return { users: users.map(userJson) };

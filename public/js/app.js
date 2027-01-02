@@ -96,7 +96,9 @@ async function refreshBadges() {
     /* not important */
   }
 }
-setInterval(refreshBadges, 60_000);
+// Once a minute, but not while the tab is in the background (and at once when it comes back).
+setInterval(() => !document.hidden && refreshBadges(), 60_000);
+document.addEventListener('visibilitychange', () => !document.hidden && refreshBadges());
 addEventListener('popstate', refreshBadges);
 document.addEventListener('click', (e) => e.target.closest('a[href^="/support"], a[href^="/admin/support"], a[href^="/admin/reports"]') && setTimeout(refreshBadges, 800));
 
